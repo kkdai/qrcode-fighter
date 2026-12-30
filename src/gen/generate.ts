@@ -61,10 +61,10 @@ export function qrHash(text: string): string {
 }
 
 export function generateFighter(hash: string, secret: string): Fighter {
-  if (!QR_HASH_PATTERN.test(hash)) {
+  if (typeof hash !== 'string' || !QR_HASH_PATTERN.test(hash)) {
     throw new Error('qrHash must be 64 lowercase hexadecimal characters');
   }
-  if (secret.length === 0) {
+  if (typeof secret !== 'string' || secret.length === 0) {
     throw new Error('secret must be a non-empty string');
   }
 

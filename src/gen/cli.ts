@@ -7,32 +7,66 @@ import {
 } from './index.ts';
 
 const DEV_FALLBACK_SECRET = 'dev-only-secret';
+const USAGE = 'Usage: npm run gen -- [--level N] [--] "<text>"';
 
-function parseArgs(argv: string[]): { text: string; level: number } {
+type ParsedArgs =
+  | { help: true }
+  | { help: false; text: string; level: number };
+
+function parseLevelValue(raw: string): number {
+  const parsed = Number(raw);
+  if (!/^-?\d+$/.test(raw) || !Number.isInteger(parsed)) {
+    throw new Error(`Invalid --level value: ${raw}`);
+  }
+  return parsed;
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
   let text: string | undefined;
   let level = 1;
+  let hasLevel = false;
+  let endOfOptions = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
-    if (arg === '--level') {
+
+    if (!endOfOptions && arg === '--') {
+      endOfOptions = true;
+      continue;
+    }
+
+    if (!endOfOptions && (arg === '--help' || arg === '-h')) {
+      return { help: true };
+    }
+
+    if (!endOfOptions && arg === '--level') {
+      if (hasLevel) {
+        throw new Error('Duplicate --level option');
+      }
       const next = argv[i + 1];
       if (next === undefined) {
         throw new Error('Missing value for --level');
       }
-      const parsed = Number(next);
-      if (!/^-?\d+$/.test(next) || !Number.isInteger(parsed)) {
-        throw new Error(`Invalid --level value: ${next}`);
-      }
-      level = parsed;
+      level = parseLevelValue(next);
+      hasLevel = true;
       i += 1;
-    } else if (arg.startsWith('--level=')) {
-      const raw = arg.slice('--level='.length);
-      const parsed = Number(raw);
-      if (!/^-?\d+$/.test(raw) || !Number.isInteger(parsed)) {
-        throw new Error(`Invalid --level value: ${raw}`);
+      continue;
+    }
+
+    if (!endOfOptions && arg.startsWith('--level=')) {
+      if (hasLevel) {
+        throw new Error('Duplicate --level option');
       }
-      level = parsed;
-    } else if (text === undefined) {
+      level = parseLevelValue(arg.slice('--level='.length));
+      hasLevel = true;
+      continue;
+    }
+
+    if (!endOfOptions && arg.startsWith('-') && arg !== '-') {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+
+    if (text === undefined) {
       text = arg;
     } else {
       throw new Error(`Unexpected argument: ${arg}`);
@@ -40,14 +74,20 @@ function parseArgs(argv: string[]): { text: string; level: number } {
   }
 
   if (text === undefined) {
-    throw new Error('Usage: npm run gen -- "<text>" [--level N]');
+    throw new Error(USAGE);
   }
 
-  return { text, level };
+  return { help: false, text, level };
 }
 
 function main(): void {
-  const { text, level } = parseArgs(process.argv.slice(2));
+  const parsed = parseArgs(process.argv.slice(2));
+  if (parsed.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return;
+  }
+
+  const { text, level } = parsed;
 
   let secret = process.env.GEN_SECRET;
   if (!secret) {

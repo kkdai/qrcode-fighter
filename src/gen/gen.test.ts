@@ -1,6 +1,9 @@
+import { spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  CHARACTERS,
   CHARACTER_COUNT,
   GROWTH_COUNT,
   GROWTH_CURVES,
@@ -14,6 +17,8 @@ import {
 } from './index.ts';
 import type { Fighter, GrowthId } from './index.ts';
 
+const CLI_PATH = fileURLToPath(new URL('./cli.ts', import.meta.url));
+
 function independentCombos6Choose3(): [number, number, number][] {
   const result: [number, number, number][] = [];
   for (let a = 0; a < 6; a += 1) {
@@ -26,7 +31,10 @@ function independentCombos6Choose3(): [number, number, number][] {
   return result;
 }
 
-function independentSpecFighter(text: string, secret: string): Fighter {
+function independentSpecCalc(text: string, secret: string): {
+  fighter: Fighter;
+  rawScore: number;
+} {
   const hash = createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
   const seed = createHmac('sha256', secret).update(`qrf:v1:${hash}`, 'utf8').digest();
   const w: number[] = [];
@@ -38,28 +46,156 @@ function independentSpecFighter(text: string, secret: string): Fighter {
   let hp = 800 + (w[3]! % 401);
   let atk = 80 + (w[4]! % 41);
   let def = 80 + (w[5]! % 41);
-  const s = hp + atk * 10 + def * 10;
-  if (s > 3150) {
-    hp = Math.floor((hp * 3150) / s);
-    atk = Math.floor((atk * 3150) / s);
-    def = Math.floor((def * 3150) / s);
-  } else if (s < 2850) {
-    hp = Math.ceil((hp * 2850) / s);
-    atk = Math.ceil((atk * 2850) / s);
-    def = Math.ceil((def * 2850) / s);
+  const rawScore = hp + atk * 10 + def * 10;
+  if (rawScore > 3150) {
+    hp = Math.floor((hp * 3150) / rawScore);
+    atk = Math.floor((atk * 3150) / rawScore);
+    def = Math.floor((def * 3150) / rawScore);
+  } else if (rawScore < 2850) {
+    hp = Math.ceil((hp * 2850) / rawScore);
+    atk = Math.ceil((atk * 2850) / rawScore);
+    def = Math.ceil((def * 2850) / rawScore);
   }
 
   return {
-    ruleVersion: 'v1',
-    characterId: (w[0]! % 6) as Fighter['characterId'],
-    paletteId: (w[1]! % 12) as Fighter['paletteId'],
-    moves: combos[w[2]! % 20]! as Fighter['moves'],
-    base: { hp, atk, def },
-    growthId: (w[6]! % 6) as Fighter['growthId'],
+    rawScore,
+    fighter: {
+      ruleVersion: 'v1',
+      characterId: (w[0]! % 6) as Fighter['characterId'],
+      paletteId: (w[1]! % 12) as Fighter['paletteId'],
+      moves: combos[w[2]! % 20]! as Fighter['moves'],
+      base: { hp, atk, def },
+      growthId: (w[6]! % 6) as Fighter['growthId'],
+    },
   };
 }
 
-describe('qrHash & generateFighter determinism', () => {
+function runCli(args: string[], envOverrides: Record<string, string | undefined> = {}) {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const [k, v] of Object.entries(envOverrides)) {
+    if (v === undefined) {
+      delete env[k];
+    } else {
+      env[k] = v;
+    }
+  }
+  return spawnSync(process.execPath, [CLI_PATH, ...args], {
+    encoding: 'utf8',
+    env,
+  });
+}
+
+describe('SPEC tables (hardcoded against docs/SPEC.md)', () => {
+  it('matches all 6 characters (code, name, role, move pool)', () => {
+    expect(CHARACTER_COUNT).toBe(6);
+    expect(CHARACTERS).toEqual({
+      0: {
+        id: 0,
+        code: 'forge',
+        name: '鍛哥（鐵匠）',
+        role: '重拳',
+        moves: ['鐵砧拳', '火星濺射', '風箱衝撞', '淬火波', '大槌落', '百鍊連打'],
+      },
+      1: {
+        id: 1,
+        code: 'chime',
+        name: '風鈴（快遞員）',
+        role: '快踢',
+        moves: ['迴旋踢', '急件衝刺', '紙箱飛擲', '鈴風刃', '二段跳踢', '限時連踢'],
+      },
+      2: {
+        id: 2,
+        code: 'ember',
+        name: '炭叔（烤攤主）',
+        role: '投射',
+        moves: ['炭火彈', '竹籤連射', '油鍋潑灑', '熱浪扇', '鐵板盾', '爆米香'],
+      },
+      3: {
+        id: 3,
+        code: 'volt',
+        name: '閃閃（電工）',
+        role: '控制',
+        moves: ['電弧掌', '線圈陷阱', '跳電瞬移', '高壓波', '絕緣護罩', '雷擊落'],
+      },
+      4: {
+        id: 4,
+        code: 'moss',
+        name: '青禾（園藝師）',
+        role: '中距',
+        moves: ['藤鞭', '種子彈', '破土根', '花粉霧', '修枝斬', '回春'],
+      },
+      5: {
+        id: 5,
+        code: 'tide',
+        name: '深藍（潛水員）',
+        role: '抓投',
+        moves: ['錨鍊鉤', '氣泡牢', '浪頭撞', '深潛突襲', '水壓炮', '漩渦摔'],
+      },
+    });
+  });
+
+  it('matches all 20 lexicographical move combinations', () => {
+    expect(MOVE_COMBINATIONS).toEqual([
+      [0, 1, 2],
+      [0, 1, 3],
+      [0, 1, 4],
+      [0, 1, 5],
+      [0, 2, 3],
+      [0, 2, 4],
+      [0, 2, 5],
+      [0, 3, 4],
+      [0, 3, 5],
+      [0, 4, 5],
+      [1, 2, 3],
+      [1, 2, 4],
+      [1, 2, 5],
+      [1, 3, 4],
+      [1, 3, 5],
+      [1, 4, 5],
+      [2, 3, 4],
+      [2, 3, 5],
+      [2, 4, 5],
+      [3, 4, 5],
+    ]);
+  });
+
+  it('matches all 6 growth definitions (bonus% and curve)', () => {
+    expect(GROWTH_COUNT).toBe(6);
+    expect(GROWTHS).toEqual({
+      0: { id: 0, name: '均衡', bonus: { hp: 60, atk: 60, def: 60 }, curve: 'linear' },
+      1: { id: 1, name: '攻勢', bonus: { hp: 45, atk: 90, def: 45 }, curve: 'linear' },
+      2: { id: 2, name: '鐵壁', bonus: { hp: 45, atk: 45, def: 90 }, curve: 'linear' },
+      3: { id: 3, name: '巨體', bonus: { hp: 90, atk: 45, def: 45 }, curve: 'linear' },
+      4: { id: 4, name: '早熟', bonus: { hp: 60, atk: 60, def: 60 }, curve: 'early' },
+      5: { id: 5, name: '大器晚成', bonus: { hp: 65, atk: 65, def: 65 }, curve: 'late' },
+    });
+  });
+
+  it('matches exact progress values for all 3 curves at levels 2, 8, 15, 16, 23', () => {
+    // linear: floor((L-1)*1000/29)
+    expect(GROWTH_CURVES.linear(2)).toBe(34);
+    expect(GROWTH_CURVES.linear(8)).toBe(241);
+    expect(GROWTH_CURVES.linear(15)).toBe(482);
+    expect(GROWTH_CURVES.linear(16)).toBe(517);
+    expect(GROWTH_CURVES.linear(23)).toBe(758);
+
+    // early: L<=15 ? floor((L-1)*700/14) : 700 + floor((L-15)*300/15)
+    expect(GROWTH_CURVES.early(2)).toBe(50);
+    expect(GROWTH_CURVES.early(8)).toBe(350);
+    expect(GROWTH_CURVES.early(15)).toBe(700);
+    expect(GROWTH_CURVES.early(16)).toBe(720);
+    expect(GROWTH_CURVES.early(23)).toBe(860);
+
+    // late: L<=15 ? floor((L-1)*300/14) : 300 + floor((L-15)*700/15)
+    expect(GROWTH_CURVES.late(2)).toBe(21);
+    expect(GROWTH_CURVES.late(8)).toBe(150);
+    expect(GROWTH_CURVES.late(15)).toBe(300);
+    expect(GROWTH_CURVES.late(16)).toBe(346);
+    expect(GROWTH_CURVES.late(23)).toBe(673);
+  });
+});
+
+describe('qrHash & generateFighter determinism and golden values', () => {
   it('produces identical output for identical inputs and does not trim QR text', () => {
     const h1 = qrHash('hello-qrf');
     const h2 = qrHash('hello-qrf');
@@ -81,21 +217,36 @@ describe('qrHash & generateFighter determinism', () => {
     expect(fA).not.toEqual(fB);
   });
 
-  it('matches independent SPEC formula computation for 3+ fixed golden inputs', () => {
-    const goldenCases: Array<{ text: string; secret: string }> = [
-      { text: 'https://qrcode-fighter.example/card/001', secret: 'golden-secret-v1' },
+  it('matches independent SPEC formula computation for fixed golden inputs including s>3150, s<2850, and in-range', () => {
+    const goldenCases: Array<{
+      text: string;
+      secret: string;
+      branch?: 'high' | 'low' | 'mid';
+    }> = [
+      { text: 'golden-case-4', secret: 'golden-secret-v1', branch: 'high' },
+      { text: 'golden-case-2', secret: 'golden-secret-v1', branch: 'low' },
+      { text: 'golden-case-0', secret: 'golden-secret-v1', branch: 'mid' },
       { text: '台灣夜市烤攤QR測試', secret: 'golden-secret-v1' },
       { text: '  raw-untrimmed-text\n', secret: 'another-secret-42' },
-      { text: '', secret: 'empty-qr-secret' },
     ];
 
-    for (const { text, secret } of goldenCases) {
+    for (const { text, secret, branch } of goldenCases) {
       const hash = qrHash(text);
       const expectedHash = createHash('sha256').update(text, 'utf8').digest('hex');
       expect(hash).toBe(expectedHash);
 
       const actual = generateFighter(hash, secret);
-      const expected = independentSpecFighter(text, secret);
+      const { fighter: expected, rawScore } = independentSpecCalc(text, secret);
+
+      if (branch === 'high') {
+        expect(rawScore).toBeGreaterThan(3150);
+      } else if (branch === 'low') {
+        expect(rawScore).toBeLessThan(2850);
+      } else if (branch === 'mid') {
+        expect(rawScore).toBeGreaterThanOrEqual(2850);
+        expect(rawScore).toBeLessThanOrEqual(3150);
+      }
+
       expect(actual).toEqual(expected);
 
       const budget = actual.base.hp + actual.base.atk * 10 + actual.base.def * 10;
@@ -115,7 +266,7 @@ describe('large-scale statistical distribution & budget invariant', () => {
     const moveComboCounts = new Map<string, number>();
     const growthCounts = new Array<number>(GROWTH_COUNT).fill(0);
 
-    for (const combo of MOVE_COMBINATIONS) {
+    for (const combo of independentCombos6Choose3()) {
       moveComboCounts.set(combo.join(','), 0);
     }
 
@@ -145,27 +296,25 @@ describe('large-scale statistical distribution & budget invariant', () => {
       expect(Number.isInteger(fighter.base.def)).toBe(true);
     }
 
-    expect(MOVE_COMBINATIONS).toHaveLength(20);
-
-    const expectedChar = N / CHARACTER_COUNT;
+    const expectedChar = N / 6;
     for (const count of charCounts) {
       expect(count).toBeGreaterThan(expectedChar * 0.9);
       expect(count).toBeLessThan(expectedChar * 1.1);
     }
 
-    const expectedPalette = N / PALETTE_COUNT;
+    const expectedPalette = N / 12;
     for (const count of paletteCounts) {
       expect(count).toBeGreaterThan(expectedPalette * 0.85);
       expect(count).toBeLessThan(expectedPalette * 1.15);
     }
 
-    const expectedCombo = N / MOVE_COMBINATIONS.length;
+    const expectedCombo = N / 20;
     for (const count of moveComboCounts.values()) {
       expect(count).toBeGreaterThan(expectedCombo * 0.82);
       expect(count).toBeLessThan(expectedCombo * 1.18);
     }
 
-    const expectedGrowth = N / GROWTH_COUNT;
+    const expectedGrowth = N / 6;
     for (const count of growthCounts) {
       expect(count).toBeGreaterThan(expectedGrowth * 0.9);
       expect(count).toBeLessThan(expectedGrowth * 1.1);
@@ -179,25 +328,42 @@ describe('level growth and XP', () => {
     characterId: 0,
     paletteId: 0,
     moves: [0, 1, 2],
-    base: { hp: 1003, atk: 97, def: 103 },
+    base: { hp: 1000, atk: 100, def: 100 },
     growthId: 0,
   };
 
-  it('equals base at level 1 and base + floor(base * bonus% / 100) at level 30 for all growths', () => {
+  it('equals hardcoded SPEC stats at level 1, intermediate level 8, level 15, level 23, and level 30', () => {
+    // Level 1: all equal base
     const growthIds: GrowthId[] = [0, 1, 2, 3, 4, 5];
     for (const growthId of growthIds) {
-      const fighter: Fighter = { ...baseFighter, growthId };
-      const growth = GROWTHS[growthId];
-
-      expect(statsAtLevel(fighter, 1)).toEqual(fighter.base);
-
-      const lv30 = statsAtLevel(fighter, 30);
-      expect(lv30).toEqual({
-        hp: fighter.base.hp + Math.floor((fighter.base.hp * growth.bonus.hp) / 100),
-        atk: fighter.base.atk + Math.floor((fighter.base.atk * growth.bonus.atk) / 100),
-        def: fighter.base.def + Math.floor((fighter.base.def * growth.bonus.def) / 100),
-      });
+      expect(statsAtLevel({ ...baseFighter, growthId }, 1)).toEqual({ hp: 1000, atk: 100, def: 100 });
     }
+
+    // Level 8 (intermediate)
+    expect(statsAtLevel({ ...baseFighter, growthId: 0 }, 8)).toEqual({ hp: 1144, atk: 114, def: 114 });
+    expect(statsAtLevel({ ...baseFighter, growthId: 4 }, 8)).toEqual({ hp: 1210, atk: 121, def: 121 });
+    expect(statsAtLevel({ ...baseFighter, growthId: 5 }, 8)).toEqual({ hp: 1097, atk: 109, def: 109 });
+
+    // Level 15 across all 6 growths
+    expect(statsAtLevel({ ...baseFighter, growthId: 0 }, 15)).toEqual({ hp: 1289, atk: 128, def: 128 });
+    expect(statsAtLevel({ ...baseFighter, growthId: 1 }, 15)).toEqual({ hp: 1216, atk: 143, def: 121 });
+    expect(statsAtLevel({ ...baseFighter, growthId: 2 }, 15)).toEqual({ hp: 1216, atk: 121, def: 143 });
+    expect(statsAtLevel({ ...baseFighter, growthId: 3 }, 15)).toEqual({ hp: 1433, atk: 121, def: 121 });
+    expect(statsAtLevel({ ...baseFighter, growthId: 4 }, 15)).toEqual({ hp: 1420, atk: 142, def: 142 });
+    expect(statsAtLevel({ ...baseFighter, growthId: 5 }, 15)).toEqual({ hp: 1195, atk: 119, def: 119 });
+
+    // Level 23 (second-half intermediate)
+    expect(statsAtLevel({ ...baseFighter, growthId: 4 }, 23)).toEqual({ hp: 1516, atk: 151, def: 151 });
+    expect(statsAtLevel({ ...baseFighter, growthId: 5 }, 23)).toEqual({ hp: 1437, atk: 143, def: 143 });
+
+    // Level 30: base + floor(base * bonus% / 100) with non-round base { hp: 1003, atk: 97, def: 103 }
+    const oddBase: Fighter = { ...baseFighter, base: { hp: 1003, atk: 97, def: 103 } };
+    expect(statsAtLevel({ ...oddBase, growthId: 0 }, 30)).toEqual({ hp: 1604, atk: 155, def: 164 });
+    expect(statsAtLevel({ ...oddBase, growthId: 1 }, 30)).toEqual({ hp: 1454, atk: 184, def: 149 });
+    expect(statsAtLevel({ ...oddBase, growthId: 2 }, 30)).toEqual({ hp: 1454, atk: 140, def: 195 });
+    expect(statsAtLevel({ ...oddBase, growthId: 3 }, 30)).toEqual({ hp: 1905, atk: 140, def: 149 });
+    expect(statsAtLevel({ ...oddBase, growthId: 4 }, 30)).toEqual({ hp: 1604, atk: 155, def: 164 });
+    expect(statsAtLevel({ ...oddBase, growthId: 5 }, 30)).toEqual({ hp: 1654, atk: 160, def: 169 });
   });
 
   it('is monotonically non-decreasing across levels 1..30 for all curves and growths', () => {
@@ -254,8 +420,8 @@ describe('boundary validation', () => {
   const validHash = qrHash('valid-input');
   const validFighter = generateFighter(validHash, 'valid-secret');
 
-  it('throws on invalid qrHash or empty secret in generateFighter', () => {
-    const invalidHashes = [
+  it('throws on invalid qrHash, non-string qrHash/secret, or empty secret in generateFighter', () => {
+    const invalidHashes: unknown[] = [
       '',
       'abc',
       'a'.repeat(63),
@@ -263,13 +429,21 @@ describe('boundary validation', () => {
       'A'.repeat(64),
       `${'0'.repeat(63)}g`,
       ` ${'0'.repeat(63)}`,
+      [validHash],
+      null,
+      undefined,
+      123,
+      { toString: () => validHash },
     ];
 
     for (const badHash of invalidHashes) {
-      expect(() => generateFighter(badHash, 'secret')).toThrow();
+      expect(() => generateFighter(badHash as string, 'secret')).toThrow();
     }
 
-    expect(() => generateFighter(validHash, '')).toThrow();
+    const invalidSecrets: unknown[] = ['', ['secret'], null, undefined, 42];
+    for (const badSecret of invalidSecrets) {
+      expect(() => generateFighter(validHash, badSecret as string)).toThrow();
+    }
   });
 
   it('throws on out-of-range or non-integer level in statsAtLevel and xpToNext', () => {
@@ -279,5 +453,68 @@ describe('boundary validation', () => {
       expect(() => statsAtLevel(validFighter, badLevel)).toThrow();
       expect(() => xpToNext(badLevel)).toThrow();
     }
+  });
+});
+
+describe('CLI subprocess behavior', () => {
+  it('outputs expected character, moves, stats, and growth with GEN_SECRET and applies --level', () => {
+    const secret = 'cli-test-secret';
+    const text = 'cli-sample-qr';
+    const fighter = generateFighter(qrHash(text), secret);
+    const char = CHARACTERS[fighter.characterId];
+    const expectedMoves = fighter.moves.map((slot) => char.moves[slot]).join('、');
+    const lv1Stats = statsAtLevel(fighter, 1);
+    const lv15Stats = statsAtLevel(fighter, 15);
+
+    const resLv1 = runCli([text], { GEN_SECRET: secret });
+    expect(resLv1.status).toBe(0);
+    expect(resLv1.stderr).toBe('');
+    expect(resLv1.stdout).toContain(char.name);
+    expect(resLv1.stdout).toContain(`#${fighter.paletteId}`);
+    expect(resLv1.stdout).toContain(expectedMoves);
+    expect(resLv1.stdout).toContain(`HP ${lv1Stats.hp} / ATK ${lv1Stats.atk} / DEF ${lv1Stats.def}`);
+
+    const resLv15 = runCli([text, '--level', '15'], { GEN_SECRET: secret });
+    expect(resLv15.status).toBe(0);
+    expect(resLv15.stderr).toBe('');
+    expect(resLv15.stdout).toContain(`素質 (Lv.15): HP ${lv15Stats.hp} / ATK ${lv15Stats.atk} / DEF ${lv15Stats.def}`);
+    expect(lv15Stats).not.toEqual(lv1Stats);
+  });
+
+  it('warns on stderr when GEN_SECRET is unset', () => {
+    const res = runCli(['no-secret-qr'], { GEN_SECRET: undefined });
+    expect(res.status).toBe(0);
+    expect(res.stderr).toContain('dev-only-secret');
+  });
+
+  it('supports --help and -h with exit code 0', () => {
+    const resLong = runCli(['--help']);
+    expect(resLong.status).toBe(0);
+    expect(resLong.stdout).toContain('Usage:');
+
+    const resShort = runCli(['-h']);
+    expect(resShort.status).toBe(0);
+    expect(resShort.stdout).toContain('Usage:');
+  });
+
+  it('treats argument after -- as QR text even when starting with dashes', () => {
+    const secret = 'cli-dash-secret';
+    const text = '--not-a-flag';
+    const fighter = generateFighter(qrHash(text), secret);
+    const char = CHARACTERS[fighter.characterId];
+
+    const res = runCli(['--', text], { GEN_SECRET: secret });
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(char.name);
+  });
+
+  it('exits non-zero on unknown options, duplicate --level, invalid --level, or missing text', () => {
+    expect(runCli(['hello', '--lvl', '5'], { GEN_SECRET: 's' }).status).not.toBe(0);
+    expect(runCli(['-x', 'hello'], { GEN_SECRET: 's' }).status).not.toBe(0);
+    expect(runCli(['hello', '--level', '5', '--level', '10'], { GEN_SECRET: 's' }).status).not.toBe(0);
+    expect(runCli(['hello', '--level=5', '--level=10'], { GEN_SECRET: 's' }).status).not.toBe(0);
+    expect(runCli(['hello', '--level', '31'], { GEN_SECRET: 's' }).status).not.toBe(0);
+    expect(runCli(['hello', '--level', 'abc'], { GEN_SECRET: 's' }).status).not.toBe(0);
+    expect(runCli([], { GEN_SECRET: 's' }).status).not.toBe(0);
   });
 });
