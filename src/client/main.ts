@@ -708,7 +708,17 @@ async function main(): Promise<void> {
 
         clearNetworkError();
         await refreshCollection();
-        settlementTitle.textContent = `${winnerText}（${outcomeLabel} +${res.gainedXp} EXP）`;
+        settlementTitle.textContent = '';
+        const expSpan = document.createElement('span');
+        expSpan.style.whiteSpace = 'nowrap';
+        if (outcome === 'draw') {
+          settlementTitle.append('平手！');
+          expSpan.textContent = `獲得 +${res.gainedXp} EXP`;
+        } else {
+          settlementTitle.append(`${winnerText} `);
+          expSpan.textContent = `（${outcomeLabel} +${res.gainedXp} EXP）`;
+        }
+        settlementTitle.append(expSpan);
         if (res.newLevel > res.oldLevel) {
           settlementDetail.textContent =
             `升級！Lv.${res.oldLevel} → Lv.${res.newLevel} ｜ ` +
