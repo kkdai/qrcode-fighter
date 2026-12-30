@@ -4,6 +4,7 @@
 !/package-lock.json
 !/index.html
 !/viewer.html
+!/guide.html
 !/vite.config.ts
 !/tsconfig.json
 !/public
