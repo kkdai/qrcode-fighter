@@ -1,5 +1,7 @@
 # QRCode Fighter
 
+線上版（試玩）：<https://qrcode-fighter-7kgjeae4ka-de.a.run.app>。部署：`scripts/deploy.sh <PROJECT_ID>`。
+
 掃描 QRCode 生成專屬格鬥家、養成等級並進行 2.5D 平面對戰。
 
 ## 環境需求
