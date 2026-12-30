@@ -35,7 +35,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   too_many_active_matches: '進行中的對戰場次過多，請稍後再試。',
   match_expired: '對戰場次已逾時（超過 10 分鐘），請重新開打。',
   match_not_finished: '對戰尚未分出勝負，無法結算經驗。',
-  unauthorized: '帳號驗證失效，請重新整理頁面。',
+  too_early: '對戰結算過快，正在自動重試…',
+  unauthorized: '帳號驗證失效，請建立新帳號繼續遊玩。',
 };
 
 export class ApiClientError extends Error {
@@ -82,6 +83,17 @@ export class ServerFighterSource implements FighterSource {
 
   getBalance(): number | null {
     return this.cachedBalance;
+  }
+
+  resetAuth(): void {
+    this.memoryCreds = null;
+    this.cachedBalance = null;
+    if (!this.storage) return;
+    try {
+      this.storage.setItem(AUTH_STORAGE_KEY, '');
+    } catch {
+      this.onStorageError?.(STORAGE_WARNING_MSG);
+    }
   }
 
   private readCreds(): AuthCreds | null {

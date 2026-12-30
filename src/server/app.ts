@@ -4,14 +4,16 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server } from 'node:http';
 import { extname, normalize, resolve } from 'node:path';
 import { generateFighter, qrHash } from '../gen/generate.ts';
-import { cpuInput, createMatch, MAX_TICKS, step } from '../sim/index.ts';
+import { cpuInput, createMatch, MAX_TICKS, step, TICKS_PER_SECOND } from '../sim/index.ts';
 import type { Input } from '../sim/index.ts';
 import { StoreError } from './store.ts';
 import type { MatchMode, Store } from './store.ts';
 
 export const MAX_BODY_BYTES = 128 * 1024;
 const MAX_INPUTS_LENGTH = MAX_TICKS + 100; // 5400 + 100 buffer
+const REPLAY_TIME_TOLERANCE_MS = 2000;
 const QR_HASH_PATTERN = /^[0-9a-f]{64}$/;
+const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const VALID_INPUT_MASK = 0x7f;
 
 const MIME_TYPES: Record<string, string> = {
@@ -38,6 +40,7 @@ export type ApiRequest = {
   url: string;
   headers: Record<string, string | undefined>;
   rawBody: Buffer;
+  bodyTooLarge?: boolean;
   ip: string;
 };
 
@@ -78,6 +81,35 @@ export function extractClientIp(
   return remoteAddress ?? 'unknown';
 }
 
+export function isValidEntityId(id: unknown): id is string {
+  if (typeof id !== 'string') return false;
+  if (!SAFE_ID_PATTERN.test(id)) return false;
+  // Firestore reserves document IDs matching __*__
+  if (id.startsWith('__') && id.endsWith('__')) return false;
+  return true;
+}
+
+function decodeAndValidateId(rawSegment: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawSegment);
+  } catch {
+    throw new HttpError(400, 'invalid_id');
+  }
+  if (!isValidEntityId(decoded)) {
+    throw new HttpError(400, 'invalid_id');
+  }
+  return decoded;
+}
+
+function safePathnameForLog(rawUrl: string): string {
+  try {
+    return new URL(rawUrl, 'http://localhost').pathname;
+  } catch {
+    return rawUrl.split('?')[0]?.slice(0, 120) ?? '/';
+  }
+}
+
 function jsonResponse(status: number, body: unknown): ApiResponse {
   return {
     status,
@@ -100,8 +132,8 @@ class HttpError extends Error {
   }
 }
 
-function parseJsonBody(rawBody: Buffer): unknown {
-  if (rawBody.length > MAX_BODY_BYTES) {
+function parseJsonBody(rawBody: Buffer, bodyTooLarge?: boolean): unknown {
+  if (bodyTooLarge || rawBody.length > MAX_BODY_BYTES) {
     throw new HttpError(413, 'payload_too_large');
   }
   if (rawBody.length === 0) return {};
@@ -156,11 +188,19 @@ export function createRequestHandler(
   }
 
   return async (req: ApiRequest): Promise<ApiResponse> => {
-    const method = req.method.toUpperCase();
-    const parsedUrl = new URL(req.url, 'http://localhost');
-    const pathname = parsedUrl.pathname;
-
     try {
+      const method = req.method.toUpperCase();
+      let pathname: string;
+      try {
+        pathname = new URL(req.url, 'http://localhost').pathname;
+      } catch {
+        return jsonResponse(400, { error: 'invalid_url' });
+      }
+
+      if (req.bodyTooLarge || req.rawBody.length > MAX_BODY_BYTES) {
+        return jsonResponse(413, { error: 'payload_too_large' });
+      }
+
       if (!pathname.startsWith('/api')) {
         if (method === 'GET' && staticDir) {
           const fileRes = serveStaticFile(pathname, staticDir);
@@ -192,7 +232,7 @@ export function createRequestHandler(
 
       if (method === 'POST' && pathname === '/api/scans') {
         const playerId = await requireAuth(req.headers);
-        const body = parseJsonBody(req.rawBody) as Record<string, unknown>;
+        const body = parseJsonBody(req.rawBody, req.bodyTooLarge) as Record<string, unknown>;
         const hash = body?.qrHash;
         if (typeof hash !== 'string' || !QR_HASH_PATTERN.test(hash)) {
           throw new HttpError(400, 'invalid_qr_hash');
@@ -212,7 +252,7 @@ export function createRequestHandler(
       const fighterMatch = /^\/api\/fighters\/([^/]+)$/.exec(pathname);
       if (method === 'DELETE' && fighterMatch) {
         const playerId = await requireAuth(req.headers);
-        const fighterId = decodeURIComponent(fighterMatch[1]!);
+        const fighterId = decodeAndValidateId(fighterMatch[1]!);
         const deleted = await store.deleteFighter(playerId, fighterId);
         if (!deleted) {
           throw new HttpError(404, 'fighter_not_found');
@@ -222,11 +262,11 @@ export function createRequestHandler(
 
       if (method === 'POST' && pathname === '/api/matches') {
         const playerId = await requireAuth(req.headers);
-        const body = parseJsonBody(req.rawBody) as Record<string, unknown>;
+        const body = parseJsonBody(req.rawBody, req.bodyTooLarge) as Record<string, unknown>;
         const fighterId = body?.fighterId;
         const mode = body?.mode;
-        if (typeof fighterId !== 'string' || fighterId.length === 0) {
-          throw new HttpError(400, 'invalid_fighter_id');
+        if (!isValidEntityId(fighterId)) {
+          throw new HttpError(400, 'invalid_id');
         }
         if (mode !== 'free' && mode !== 'fair') {
           throw new HttpError(400, 'invalid_mode');
@@ -257,8 +297,8 @@ export function createRequestHandler(
       const resultMatch = /^\/api\/matches\/([^/]+)\/result$/.exec(pathname);
       if (method === 'POST' && resultMatch) {
         const playerId = await requireAuth(req.headers);
-        const matchId = decodeURIComponent(resultMatch[1]!);
-        const body = parseJsonBody(req.rawBody) as Record<string, unknown>;
+        const matchId = decodeAndValidateId(resultMatch[1]!);
+        const body = parseJsonBody(req.rawBody, req.bodyTooLarge) as Record<string, unknown>;
         const rawInputs = body?.inputs;
 
         if (!Array.isArray(rawInputs) || rawInputs.length > MAX_INPUTS_LENGTH) {
@@ -296,6 +336,15 @@ export function createRequestHandler(
           throw new HttpError(400, 'match_not_finished');
         }
 
+        // Enforce minimum real elapsed time matching replay duration (2s tolerance)
+        const minElapsedMs = Math.max(
+          0,
+          Math.floor((state.tick / TICKS_PER_SECOND) * 1000) - REPLAY_TIME_TOLERANCE_MS,
+        );
+        if (nowMs - rec.createdAt < minElapsedMs) {
+          throw new HttpError(425, 'too_early');
+        }
+
         const outcome = state.winner === 0 ? 'win' : state.winner === 1 ? 'loss' : 'draw';
         const settled = await store.settleMatchRecord({
           playerId,
@@ -319,18 +368,53 @@ export function createRequestHandler(
   };
 }
 
-async function readStreamCapped(req: IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-    total += buf.length;
-    if (total > MAX_BODY_BYTES + 1) {
-      return Buffer.alloc(MAX_BODY_BYTES + 1);
-    }
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks);
+type BodyReadResult =
+  | { status: 'ok'; buffer: Buffer }
+  | { status: 'too_large' }
+  | { status: 'aborted' };
+
+function readStreamCapped(req: IncomingMessage): Promise<BodyReadResult> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    let tooLarge = false;
+
+    const finish = (res: BodyReadResult): void => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    req.on('data', (chunk: Buffer | Uint8Array) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > MAX_BODY_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+        // Drain remaining bytes cleanly without destroying socket so 413 response sends cleanly
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    req.on('end', () => {
+      if (tooLarge) {
+        finish({ status: 'too_large' });
+      } else {
+        finish({ status: 'ok', buffer: Buffer.concat(chunks) });
+      }
+    });
+
+    req.on('aborted', () => {
+      finish({ status: 'aborted' });
+    });
+
+    req.on('error', () => {
+      finish({ status: 'aborted' });
+    });
+  });
 }
 
 export function createServerApp(options: ServerOptions): Server {
@@ -342,22 +426,47 @@ export function createServerApp(options: ServerOptions): Server {
     const method = req.method ?? 'GET';
     const url = req.url ?? '/';
 
-    void (async () => {
-      const rawBody = await readStreamCapped(req);
-      const headers: Record<string, string | undefined> = {};
-      for (const [k, v] of Object.entries(req.headers)) {
-        headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
-      }
-      const ip = extractClientIp(headers['x-forwarded-for'], req.socket.remoteAddress);
+    // Capture headers & remote IP BEFORE reading body (socket may close mid-body)
+    const headers: Record<string, string | undefined> = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
+    }
+    const ip = extractClientIp(headers['x-forwarded-for'], req.socket?.remoteAddress);
 
-      const apiRes = await handleRequest({ method, url, headers, rawBody, ip });
-      res.writeHead(apiRes.status, apiRes.headers);
-      res.end(apiRes.body);
-    })().finally(() => {
-      if (!silentLog) {
-        const pathname = new URL(url, 'http://localhost').pathname;
-        process.stdout.write(`${method} ${pathname} ${res.statusCode} ${Date.now() - startMs}ms\n`);
+    void (async () => {
+      try {
+        const bodyRes = await readStreamCapped(req);
+        if (bodyRes.status === 'aborted') {
+          return;
+        }
+
+        const apiRes =
+          bodyRes.status === 'too_large'
+            ? jsonResponse(413, { error: 'payload_too_large' })
+            : await handleRequest({
+                method,
+                url,
+                headers,
+                rawBody: bodyRes.buffer,
+                ip,
+              });
+
+        if (!res.writableEnded && !res.destroyed) {
+          res.writeHead(apiRes.status, apiRes.headers);
+          res.end(apiRes.body);
+        }
+      } catch {
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          const fallback = jsonResponse(500, { error: 'internal_error' });
+          res.writeHead(fallback.status, fallback.headers);
+          res.end(fallback.body);
+        }
+      } finally {
+        if (!silentLog) {
+          const pathname = safePathnameForLog(url);
+          process.stdout.write(`${method} ${pathname} ${res.statusCode} ${Date.now() - startMs}ms\n`);
+        }
       }
-    });
+    })();
   });
 }

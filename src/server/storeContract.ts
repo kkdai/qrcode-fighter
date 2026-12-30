@@ -205,42 +205,27 @@ export function defineStoreContractTests(
       expect(s1.newLevel).toBe(2);
       expect(s2).toEqual(s1); // idempotent, no extra XP
 
-      // Active matches cap (3): create 3 unsettled matches -> 4th fails 429; after 10 min expiry, pruned -> succeeds
+      // Active matches cap (3): creating 4th unsettled match evicts the oldest (m0) instead of 429
       const baseNow = now + 5000;
-      for (let i = 0; i < 3; i += 1) {
+      const mIds: string[] = [];
+      for (let i = 0; i < 4; i += 1) {
+        const mid = `m_evict_${i}_${Math.random().toString(16).slice(2, 8)}`;
+        mIds.push(mid);
         await store.createMatchRecord({
-          matchId: `m_cap_${i}_${Math.random().toString(16).slice(2, 8)}`,
+          matchId: mid,
           playerId: firstPid,
           fighterId: fid,
           mode: 'fair',
           seed: i + 1,
           cpuFighter: fighter,
-          nowMs: baseNow,
+          nowMs: baseNow + i * 1000,
         });
       }
-      await expect(
-        store.createMatchRecord({
-          matchId: `m_cap_4_${Math.random().toString(16).slice(2, 8)}`,
-          playerId: firstPid,
-          fighterId: fid,
-          mode: 'fair',
-          seed: 99,
-          cpuFighter: fighter,
-          nowMs: baseNow + 1000,
-        }),
-      ).rejects.toMatchObject({ code: 'too_many_active_matches', status: 429 });
-
-      // After 11 minutes, expired entries are pruned inside createMatchRecord -> succeeds!
-      const afterExpiry = await store.createMatchRecord({
-        matchId: `m_after_exp_${Math.random().toString(16).slice(2, 8)}`,
-        playerId: firstPid,
-        fighterId: fid,
-        mode: 'fair',
-        seed: 100,
-        cpuFighter: fighter,
-        nowMs: baseNow + 11 * 60 * 1000,
-      });
-      expect(afterExpiry.mode).toBe('fair');
+      // Oldest match (mIds[0]) was evicted; newest 3 remain accessible
+      expect(await store.getMatchRecord(firstPid, mIds[0]!)).toBeNull();
+      expect(await store.getMatchRecord(firstPid, mIds[1]!)).not.toBeNull();
+      expect(await store.getMatchRecord(firstPid, mIds[2]!)).not.toBeNull();
+      expect(await store.getMatchRecord(firstPid, mIds[3]!)).not.toBeNull();
     });
   });
 }

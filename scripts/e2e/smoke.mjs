@@ -74,9 +74,14 @@ async function main() {
     headers: authHeaders,
     body: JSON.stringify({ inputs }),
   });
-  assert.equal(settleRes.status, 200);
+  // Immediate submission of a multi-second replay must either settle (if <2s) or return 425 too_early
+  assert.ok(settleRes.status === 200 || settleRes.status === 425, `unexpected status ${settleRes.status}`);
   const settled = await settleRes.json();
-  assert.ok(settled.gainedXp === 100 || settled.gainedXp === 40);
+  if (settleRes.status === 200) {
+    assert.ok(settled.gainedXp === 100 || settled.gainedXp === 40);
+  } else {
+    assert.equal(settled.error, 'too_early');
+  }
 
   // 6. Delete fighter
   const delRes = await fetch(`${BASE}/api/fighters/${scan.fighter.id}`, {
@@ -85,7 +90,7 @@ async function main() {
   });
   assert.equal(delRes.status, 200);
 
-  console.log(`M4 smoke OK against ${BASE} (player=${playerId}, outcome=${settled.outcome}, +${settled.gainedXp}xp)`);
+  console.log(`M4 smoke OK against ${BASE} (player=${playerId}, settleStatus=${settleRes.status})`);
 }
 
 main().catch((err) => {

@@ -259,11 +259,14 @@ export class MemoryStore implements Store {
         throw new StoreError('fighter_not_found', 404);
       }
 
-      // Prune expired entries on player.activeMatches inside the lock
+      // Prune expired entries; if still at cap (3), evict the oldest unsettled match
       const activeMatches = player.activeMatches.filter((m) => m.expiresAt > params.nowMs);
-      if (activeMatches.length >= MAX_ACTIVE_MATCHES_PER_PLAYER) {
-        player.activeMatches = activeMatches;
-        throw new StoreError('too_many_active_matches', 429);
+      activeMatches.sort((a, b) => a.expiresAt - b.expiresAt);
+      while (activeMatches.length >= MAX_ACTIVE_MATCHES_PER_PLAYER) {
+        const evicted = activeMatches.shift();
+        if (evicted) {
+          this.matches.delete(evicted.matchId);
+        }
       }
 
       const level = params.mode === 'fair' ? 15 : playerFighter.level;

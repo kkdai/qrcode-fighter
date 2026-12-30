@@ -296,8 +296,11 @@ export class FirestoreStore implements Store {
       const activeMatches = (playerData.activeMatches ?? []).filter(
         (m) => m.expiresAt > params.nowMs,
       );
-      if (activeMatches.length >= MAX_ACTIVE_MATCHES_PER_PLAYER) {
-        throw new StoreError('too_many_active_matches', 429);
+      activeMatches.sort((a, b) => a.expiresAt - b.expiresAt);
+      const evictedIds: string[] = [];
+      while (activeMatches.length >= MAX_ACTIVE_MATCHES_PER_PLAYER) {
+        const evicted = activeMatches.shift();
+        if (evicted) evictedIds.push(evicted.matchId);
       }
 
       const playerFighter = fighterSnap.data() as OwnedFighter;
@@ -338,6 +341,9 @@ export class FirestoreStore implements Store {
         settledResult: null,
       };
       activeMatches.push({ matchId: params.matchId, expiresAt });
+      for (const evictedId of evictedIds) {
+        tx.delete(this.matchesCol().doc(evictedId));
+      }
       tx.set(matchRef, record);
       tx.set(playerRef, { activeMatches }, { merge: true });
       return record;

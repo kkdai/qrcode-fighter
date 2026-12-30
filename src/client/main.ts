@@ -19,7 +19,7 @@ import {
   decodeQrFromImageFile,
   hashQrPayload,
 } from './scanner.ts';
-import { ServerFighterSource } from './serverFighterSource.ts';
+import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
 import { loadCharacterSprite, loadEffects } from './sprites.ts';
 import { TouchInput } from './touch.ts';
 
@@ -82,6 +82,11 @@ async function main(): Promise<void> {
 
   // Navigation & Views
   const balanceBadge = document.getElementById('balance-badge') as HTMLElement;
+  const authExpiredBanner = document.getElementById('auth-expired-banner') as HTMLElement;
+  const btnAuthResetAsk = document.getElementById('btn-auth-reset-ask') as HTMLButtonElement;
+  const authResetConfirm = document.getElementById('auth-reset-confirm') as HTMLElement;
+  const btnAuthResetYes = document.getElementById('btn-auth-reset-yes') as HTMLButtonElement;
+  const btnAuthResetNo = document.getElementById('btn-auth-reset-no') as HTMLButtonElement;
   const networkBanner = document.getElementById('network-banner') as HTMLElement;
   const networkBannerMsg = document.getElementById('network-banner-msg') as HTMLElement;
   const btnRetrySync = document.getElementById('btn-retry-sync') as HTMLButtonElement;
@@ -186,7 +191,12 @@ async function main(): Promise<void> {
       bal !== null && bal !== undefined ? `剩餘掃描次數：${bal}` : '本機開發模式';
   }
 
-  function showNetworkError(msg: string, retry?: () => Promise<void>): void {
+  function showNetworkError(msg: string, retry?: () => Promise<void>, err?: unknown): void {
+    if (err instanceof ApiClientError && err.status === 401 && serverSource) {
+      authExpiredBanner.style.display = 'flex';
+      networkBanner.style.display = 'none';
+      return;
+    }
     networkBannerMsg.textContent = msg;
     networkBanner.style.display = 'flex';
     lastFailedAction = retry ?? null;
@@ -195,6 +205,9 @@ async function main(): Promise<void> {
 
   function clearNetworkError(): void {
     networkBanner.style.display = 'none';
+    authExpiredBanner.style.display = 'none';
+    authResetConfirm.style.display = 'none';
+    btnAuthResetAsk.style.display = 'inline-block';
     lastFailedAction = null;
   }
 
@@ -365,6 +378,7 @@ async function main(): Promise<void> {
       showNetworkError(
         `連線失敗：${err instanceof Error ? err.message : String(err)}`,
         refreshCollection,
+        err,
       );
     }
   }
@@ -386,7 +400,7 @@ async function main(): Promise<void> {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setScanStatus(msg, 'error');
-      showNetworkError(msg, () => handleScannedHash(hash));
+      showNetworkError(msg, () => handleScannedHash(hash), err);
     }
   }
 
@@ -427,7 +441,7 @@ async function main(): Promise<void> {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         battleSetupMsg.textContent = msg;
-        showNetworkError(msg, startBattle);
+        showNetworkError(msg, startBattle, err);
         return;
       }
     } else if (import.meta.env.DEV) {
@@ -476,6 +490,7 @@ async function main(): Promise<void> {
       state.winner === 0 ? 'win' : state.winner === 1 ? 'loss' : 'draw';
     const outcomeLabel = outcome === 'win' ? '勝利' : outcome === 'loss' ? '敗北' : '平手';
 
+    let tooEarlyRetries = 0;
     const submitSettlement = async (): Promise<void> => {
       try {
         const res =
@@ -498,10 +513,19 @@ async function main(): Promise<void> {
           settlementDetail.textContent = `目前 Lv.${res.newLevel}（EXP ${res.fighter.xp} / ${xpToNext(res.newLevel)}）`;
         }
       } catch (err) {
+        if (err instanceof ApiClientError && err.status === 425 && tooEarlyRetries < 2) {
+          tooEarlyRetries += 1;
+          settlementTitle.textContent = outcomeLabel;
+          settlementDetail.textContent = '正在同步結算時間，稍後自動重試…';
+          setTimeout(() => {
+            void submitSettlement();
+          }, 1500);
+          return;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         settlementTitle.textContent = outcomeLabel;
         settlementDetail.textContent = `經驗結算失敗：${msg}`;
-        showNetworkError(`結算連線失敗：${msg}`, submitSettlement);
+        showNetworkError(`結算連線失敗：${msg}`, submitSettlement, err);
       }
     };
 
@@ -509,6 +533,21 @@ async function main(): Promise<void> {
   }
 
   // Wire events
+  btnAuthResetAsk.addEventListener('click', () => {
+    btnAuthResetAsk.style.display = 'none';
+    authResetConfirm.style.display = 'inline-flex';
+  });
+  btnAuthResetNo.addEventListener('click', () => {
+    authResetConfirm.style.display = 'none';
+    btnAuthResetAsk.style.display = 'inline-block';
+  });
+  btnAuthResetYes.addEventListener('click', () => {
+    serverSource?.resetAuth();
+    selectedId = null;
+    clearNetworkError();
+    void refreshCollection();
+  });
+
   btnRetrySync.addEventListener('click', () => {
     if (lastFailedAction) void lastFailedAction();
   });

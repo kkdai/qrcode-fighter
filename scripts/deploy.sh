@@ -82,11 +82,24 @@ retry run gcloud projects add-iam-policy-binding "$PROJECT" \
   --condition="expression=resource.name==\"projects/$PROJECT/databases/$NAME\",title=$NAME-database" \
   --format=none
 
-# Create GEN_SECRET in Secret Manager only if missing; never print or overwrite existing secret.
+# Create GEN_SECRET in Secret Manager if missing, and ensure at least one ENABLED version exists
+# without ever printing or overwriting an existing enabled version.
 if ! exists gcloud secrets describe "$SECRET_NAME" --project="$PROJECT"; then
   run gcloud secrets create "$SECRET_NAME" --project="$PROJECT" --replication-policy=automatic
+fi
+
+HAS_ENABLED_VERSION=false
+if ! $DRY_RUN; then
+  ENABLED_VER=$(gcloud secrets versions list "$SECRET_NAME" --project="$PROJECT" \
+    --filter="state=ENABLED" --format="value(name)" --limit=1 2>/dev/null || true)
+  [ -n "$ENABLED_VER" ] && HAS_ENABLED_VERSION=true
+else
+  echo "? gcloud secrets versions list $SECRET_NAME --project=$PROJECT --filter=state=ENABLED --format=value(name) --limit=1"
+fi
+
+if ! $HAS_ENABLED_VERSION; then
   if $DRY_RUN; then
-    echo "+ openssl rand -hex 32 | gcloud secrets versions add $SECRET_NAME --project=$PROJECT --data-file=-"
+    echo "+ openssl rand -hex 32 | tr -d '\\n' | gcloud secrets versions add $SECRET_NAME --project=$PROJECT --data-file=-"
   else
     openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add "$SECRET_NAME" \
       --project="$PROJECT" --data-file=- >/dev/null

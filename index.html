@@ -282,7 +282,7 @@
         font-size: 12px;
         opacity: 0.85;
       }
-      /* Narrow mobile portrait (320px - 440px): fit all controls without horizontal overflow */
+      /* Narrow mobile portrait (320x568, 360x640, <=440px): fit all controls without any scrolling */
       @media (max-width: 440px) {
         main.container { padding: 8px; gap: 8px; }
         .card { padding: 10px; }
@@ -302,6 +302,25 @@
         .action-pad .touch-btn {
           width: 46px;
           height: 48px;
+        }
+        body.in-battle header.topbar,
+        body.in-battle #account-notice,
+        body.in-battle #battle-setup-card,
+        body.in-battle .controls-hint {
+          display: none !important;
+        }
+        body.in-battle .battle-exit-btn {
+          display: inline-block;
+        }
+        body.in-battle main.container {
+          min-height: 100dvh;
+          max-height: 100vh;
+          overflow: hidden;
+          justify-content: center;
+          padding: 36px 8px 8px;
+        }
+        body.in-battle .arena-wrap {
+          gap: 10px;
         }
       }
       /* Mobile landscape (e.g. 844x390, 667x375): single-viewport battle with zero scrolling */
@@ -394,6 +413,17 @@
         目前採本機匿名帳號，清除瀏覽器資料會失去帳號與收藏。
       </div>
       <div id="storage-warning" class="status-msg error" style="display: none; font-size: 12px"></div>
+      <div id="auth-expired-banner" class="status-msg error" style="display: none; flex-direction: column; gap: 8px">
+        <div>帳號驗證失效，可建立新帳號繼續遊玩（注意：舊帳號的收藏將無法取回）。</div>
+        <div class="row">
+          <button id="btn-auth-reset-ask" type="button" class="danger">建立新帳號</button>
+          <span id="auth-reset-confirm" class="row" style="display: none; gap: 6px">
+            <span style="font-size: 13px">確定放棄舊收藏並建立新帳號？</span>
+            <button id="btn-auth-reset-yes" type="button" class="danger">確認建立</button>
+            <button id="btn-auth-reset-no" type="button">取消</button>
+          </span>
+        </div>
+      </div>
       <div id="network-banner" class="status-msg error" style="display: none; justify-content: space-between; align-items: center; gap: 10px">
         <span id="network-banner-msg"></span>
         <button id="btn-retry-sync" type="button">重試</button>

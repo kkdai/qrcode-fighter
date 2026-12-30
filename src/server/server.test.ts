@@ -1,13 +1,16 @@
 import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import net from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { Firestore } from '@google-cloud/firestore';
 import { describe, expect, it } from 'vitest';
 import { qrHash } from '../gen/generate.ts';
-import { cpuInput, createMatch, MAX_TICKS, step } from '../sim/index.ts';
+import { cpuInput, createMatch, MAX_TICKS, step, TICKS_PER_SECOND } from '../sim/index.ts';
 import type { Input } from '../sim/index.ts';
 import { ServerFighterSource } from '../client/serverFighterSource.ts';
 import type { StorageLike } from '../client/fighterSource.ts';
-import { createRequestHandler, deriveIpSalt, extractClientIp } from './app.ts';
+import { createRequestHandler, createServerApp, deriveIpSalt, extractClientIp } from './app.ts';
 import { FirestoreStore } from './firestoreStore.ts';
 import { MemoryStore } from './memoryStore.ts';
 import { defineStoreContractTests } from './storeContract.ts';
@@ -180,7 +183,7 @@ describe('M4 HTTP API & replay settlement', () => {
       status: 404,
     });
 
-    // 3) Real complete match replay -> settles & awards XP
+    // 3) Real complete match replay
     let state = createMatch({ fighters: started.fighters, seed: started.seed });
     const inputs: Input[] = [];
     while (state.winner === null && state.tick < MAX_TICKS) {
@@ -191,6 +194,16 @@ describe('M4 HTTP API & replay settlement', () => {
     }
     expect(state.winner).not.toBeNull();
 
+    // 3a) Submitting before real elapsed time (now - createdAt < tick/60s - 2s) -> 425 too_early, NO XP
+    if (state.tick > TICKS_PER_SECOND * 3) {
+      await expect(clientA.submitCpuMatchResult(started.matchId, inputs)).rejects.toMatchObject({
+        code: 'too_early',
+        status: 425,
+      });
+    }
+
+    // 3b) Advance wall clock to match replay duration -> settles & awards XP
+    currentTime += Math.ceil((state.tick / TICKS_PER_SECOND) * 1000);
     const settled1 = await clientA.submitCpuMatchResult(started.matchId, inputs);
     const expectedOutcome =
       state.winner === 0 ? 'win' : state.winner === 1 ? 'loss' : 'draw';
@@ -258,5 +271,141 @@ describe('M4 HTTP API & replay settlement', () => {
     });
     expect(noDb.status).not.toBe(0);
     expect(noDb.stderr).toContain('FIRESTORE_DATABASE');
+  });
+
+  it('rejects malformed entity IDs (bad %, /, __reserved__, .., too long) with 400/404, never 500', async () => {
+    const f = makeFetch('10.0.0.40');
+    const { token } = await signupPlayer('10.0.0.40');
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const badIds = ['%E0%A4%A', '__reserved__', '..', 'a/b', 'x'.repeat(100)];
+    for (const id of badIds) {
+      const delRes = await f(`/api/fighters/${id}`, { method: 'DELETE', headers });
+      expect([400, 404]).toContain(delRes.status);
+
+      const resMatch = await f(`/api/matches/${id}/result`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ inputs: [0] }),
+      });
+      expect([400, 404]).toContain(resMatch.status);
+
+      const createRes = await f('/api/matches', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ fighterId: id, mode: 'free' }),
+      });
+      expect([400, 404]).toContain(createRes.status);
+    }
+  });
+});
+
+function rawTcpSend(port: number, payload: string, abortAfterMs?: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
+      socket.write(payload);
+      if (abortAfterMs !== undefined) {
+        setTimeout(() => {
+          socket.destroy();
+          resolve('ABORTED');
+        }, abortAfterMs);
+      }
+    });
+    let data = '';
+    socket.on('data', (chunk) => {
+      data += chunk.toString('utf8');
+    });
+    socket.on('end', () => resolve(data));
+    socket.on('close', () => resolve(data));
+    socket.on('error', (err) => {
+      if (abortAfterMs !== undefined) {
+        resolve('ABORTED');
+      } else {
+        reject(err);
+      }
+    });
+  });
+}
+
+function httpGetJson(port: number, path: string): Promise<{ status: number; body: unknown }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method: 'GET' }, (res) => {
+      let buf = '';
+      res.on('data', (c) => { buf += c; });
+      res.on('end', () => {
+        resolve({ status: res.statusCode ?? 0, body: JSON.parse(buf) });
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function httpPostLarge(port: number, path: string, body: Buffer): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': body.length,
+        },
+      },
+      (res) => {
+        let buf = '';
+        res.on('data', (c) => { buf += c; });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: buf }));
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+describe('Real HTTP/TCP socket crash hardening', () => {
+  it('survives >128KB POST (413), malformed GET //[ (400), and mid-upload disconnect, then serves /api/health 200', async () => {
+    const srv = createServerApp({
+      store: new MemoryStore(),
+      genSecret: 'socket-hardening-secret',
+      silentLog: true,
+    });
+
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const { port } = srv.address() as AddressInfo;
+
+    try {
+      // (a) Oversized POST body (>128KB) -> 413 payload_too_large, no crash
+      const bigBody = Buffer.alloc(200 * 1024, 0x61);
+      const res413 = await httpPostLarge(port, '/api/scans', bigBody);
+      expect(res413.status).toBe(413);
+      expect(JSON.parse(res413.body)).toEqual({ error: 'payload_too_large' });
+
+      // (b) Malformed request line 'GET //[' -> 400 invalid_url, no crash
+      const rawBadUrl = await rawTcpSend(
+        port,
+        'GET //[ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      );
+      expect(rawBadUrl).toContain('400');
+
+      // (c) Mid-upload client disconnect (Error: aborted) -> no crash
+      await rawTcpSend(
+        port,
+        'POST /api/scans HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5000\r\n\r\n{"partial":true',
+        30,
+      );
+
+      // Server must still be healthy and respond 200 {ok:true}
+      const health = await httpGetJson(port, '/api/health');
+      expect(health.status).toBe(200);
+      expect(health.body).toEqual({ ok: true });
+    } finally {
+      await new Promise<void>((resolve, reject) => srv.close((e) => (e ? reject(e) : resolve())));
+    }
   });
 });
