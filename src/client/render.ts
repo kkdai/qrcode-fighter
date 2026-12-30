@@ -793,6 +793,8 @@ export type HudLayout = {
   nameFontPx: number;
   hpFontPx: number;
   timerFontPx: number;
+  bannerTitlePx: number;
+  bannerSubPx: number;
 };
 
 export function computeHudLayout(options?: HudOptions): HudLayout {
@@ -809,6 +811,8 @@ export function computeHudLayout(options?: HudOptions): HudLayout {
       nameFontPx: 13,
       hpFontPx: 13,
       timerFontPx: 24,
+      bannerTitlePx: 34,
+      bannerSubPx: 16,
     };
   }
 
@@ -820,6 +824,8 @@ export function computeHudLayout(options?: HudOptions): HudLayout {
     nameFontPx: Math.min(26, Math.max(20, Math.ceil(11 / scale))),
     hpFontPx: Math.min(24, Math.max(19, Math.ceil(10.5 / scale))),
     timerFontPx: Math.min(34, Math.max(28, Math.ceil(14 / scale))),
+    bannerTitlePx: Math.min(48, Math.max(38, Math.ceil(17 / scale))),
+    bannerSubPx: Math.min(30, Math.max(24, Math.ceil(11.5 / scale))),
   };
 }
 
@@ -964,8 +970,10 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState, hudOptions?: 
   );
 
   if (state.winner !== null) {
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
-    ctx.fillRect(0, 140, CANVAS_W, 130);
+    const bannerY = layout.compact ? 132 : 140;
+    const bannerH = layout.compact ? 156 : 130;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fillRect(0, bannerY, CANVAS_W, bannerH);
 
     let title = '平手 DRAW';
     if (state.winner === 0) title = `1P ${charA.name} 獲勝！`;
@@ -973,14 +981,14 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState, hudOptions?: 
 
     const reasonText = state.endReason === 'timeout' ? '時間到（HP 比例判定）' : 'KO';
 
-    ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.font = `bold ${layout.bannerTitlePx}px system-ui, sans-serif`;
     ctx.fillStyle = '#fbbf24';
     ctx.textAlign = 'center';
-    ctx.fillText(title, CANVAS_W / 2, 198);
+    ctx.fillText(title, CANVAS_W / 2, layout.compact ? 202 : 198, CANVAS_W - 36);
 
-    ctx.font = '16px system-ui, sans-serif';
+    ctx.font = `bold ${layout.bannerSubPx}px system-ui, sans-serif`;
     ctx.fillStyle = '#cbd5e1';
-    ctx.fillText(`${reasonText} — 按「再戰一場」再戰一場`, CANVAS_W / 2, 236);
+    ctx.fillText(`${reasonText} — 點「再戰一場」繼續挑戰`, CANVAS_W / 2, layout.compact ? 256 : 236, CANVAS_W - 36);
   }
 }
 

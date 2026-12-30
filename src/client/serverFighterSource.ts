@@ -39,10 +39,18 @@ export type TransferCodeResult = {
 };
 
 const ERROR_MESSAGES: Record<string, string> = {
+  network_error: '連不上伺服器，請檢查網路後重試。',
   insufficient_scans: '掃描次數不足（每日 00:00 自動補至 3 次）。',
   collection_full: '收藏已達上限（100 名），請先刪除不需要的角色。',
   signup_rate_limited: '此網路今日建立帳號次數已達上限，請明天再試。',
-  invalid_qr_hash: 'QR 雜湊格式錯誤。',
+  invalid_qr_hash: 'QR 格式不正確，請重新掃描。',
+  invalid_id: '角色或場次編號格式不正確。',
+  invalid_mode: '對戰模式不正確。',
+  invalid_inputs: '對戰操作資料格式有誤。',
+  invalid_json: '傳送的資料格式有誤。',
+  payload_too_large: '傳送的資料過大。',
+  fighter_not_found: '找不到這名角色，請重新整理收藏。',
+  match_not_found: '找不到這場對戰紀錄，請重新開打。',
   too_many_active_matches: '進行中的對戰場次過多，請稍後再試。',
   match_expired: '對戰場次已逾時（超過 10 分鐘），請重新開打。',
   match_not_finished: '對戰尚未分出勝負，無法結算經驗。',
@@ -55,6 +63,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   transfer_expired: '此搬家碼已超過 24 小時有效期限。',
   cannot_redeem_own_transfer: '無法兌換自己帳號產生的搬家碼。',
   already_owned: '你的收藏中已經擁有此 QRCode 的角色，無法重複接收。',
+  not_found: '找不到請求的功能。',
+  internal_error: '伺服器暫時發生問題，請稍後重試。',
 };
 
 export class ApiClientError extends Error {
@@ -62,7 +72,7 @@ export class ApiClientError extends Error {
   readonly status: number;
 
   constructor(code: string, status: number) {
-    super(ERROR_MESSAGES[code] ?? `伺服器錯誤（${code}）`);
+    super(ERROR_MESSAGES[code] ?? '伺服器暫時發生問題，請稍後重試。');
     this.code = code;
     this.status = status;
   }

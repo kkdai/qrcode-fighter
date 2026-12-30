@@ -22,7 +22,7 @@ import {
   decodeQrFromImageData,
   hashQrPayload,
 } from './scanner.ts';
-import { ServerFighterSource } from './serverFighterSource.ts';
+import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
 import { TouchInput, computeJoystickBits } from './touch.ts';
 
 class MemoryStorage implements StorageLike {
@@ -608,6 +608,18 @@ describe('QR image decode -> Fighter end-to-end', () => {
     expect(portrait.nameFontPx * (374 / 800)).toBeGreaterThanOrEqual(10.5);
     expect(portrait.hpFontPx * (374 / 800)).toBeGreaterThanOrEqual(10);
     expect(portrait.timerFontPx * (374 / 800)).toBeGreaterThanOrEqual(13);
+    expect(portrait.bannerTitlePx * (374 / 800)).toBeGreaterThanOrEqual(16);
+    expect(portrait.bannerSubPx * (374 / 800)).toBeGreaterThanOrEqual(11);
+
+    // Portrait 320px (canvas ~304px wide) -> winner banner remains >= 11 CSS px
+    const tiny = computeHudLayout({ canvasCssWidth: 304, touchControlsVisible: true });
+    expect(tiny.bannerSubPx * (304 / 800)).toBeGreaterThanOrEqual(11);
+    expect(tiny.bannerTitlePx * (304 / 800)).toBeGreaterThanOrEqual(15);
+
+    // Friendly Chinese error messages (never leaks raw network_error code)
+    const netErr = new ApiClientError('network_error', 0);
+    expect(netErr.message).not.toContain('network_error');
+    expect(netErr.message).toContain('網路');
 
     // Narrow canvas without touch controls -> compact, still shows move list
     const narrowNoTouch = computeHudLayout({ canvasCssWidth: 374, touchControlsVisible: false });

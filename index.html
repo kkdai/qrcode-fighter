@@ -402,6 +402,17 @@
         body.in-battle .controls-hint {
           display: none !important;
         }
+        body.in-battle #network-banner,
+        body.in-battle #auth-expired-banner,
+        body.in-battle #storage-warning {
+          position: fixed;
+          bottom: 10px;
+          left: 50%;
+          transform: translateX(-50%);
+          width: min(94vw, 420px);
+          z-index: 40;
+          box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
+        }
         body.in-battle .battle-exit-btn {
           display: inline-block;
           left: 50%;
@@ -430,6 +441,17 @@
         body.in-battle .controls-hint,
         body.in-battle .portrait-hint {
           display: none !important;
+        }
+        body.in-battle #network-banner,
+        body.in-battle #auth-expired-banner,
+        body.in-battle #storage-warning {
+          position: fixed;
+          bottom: 10px;
+          left: 50%;
+          transform: translateX(-50%);
+          width: min(94vw, 420px);
+          z-index: 40;
+          box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
         }
         body.in-battle .battle-exit-btn {
           display: inline-block;
@@ -494,6 +516,17 @@
           width: 74px;
           height: 74px;
         }
+        body.in-battle #network-banner,
+        body.in-battle #auth-expired-banner,
+        body.in-battle #storage-warning {
+          position: fixed;
+          bottom: 10px;
+          left: 50%;
+          transform: translateX(-50%);
+          width: min(88vw, 440px);
+          z-index: 40;
+          box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
+        }
         body.in-battle .settlement-panel.visible {
           position: fixed;
           top: 50%;
@@ -541,6 +574,7 @@
 
       <!-- HOME / COLLECTION -->
       <section id="view-home" class="view active">
+        <div id="home-notice" class="status-msg ok" style="display: none"></div>
         <div id="empty-guide" class="card empty-guide" style="display: none">
           <div style="font-size: 18px; font-weight: 700">還沒有任何格鬥家！</div>
           <div style="color: #94a3b8">掃描身邊任意 QRCode，或先用免費範例角色直接開打！</div>

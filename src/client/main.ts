@@ -110,6 +110,7 @@ async function main(): Promise<void> {
   };
 
   // Home / Collection elements
+  const homeNotice = document.getElementById('home-notice') as HTMLElement;
   const emptyGuide = document.getElementById('empty-guide') as HTMLElement;
   const btnSampleStart = document.getElementById('btn-sample-start') as HTMLButtonElement;
   const emptyScanBtn = document.getElementById('empty-scan-btn') as HTMLButtonElement;
@@ -235,6 +236,25 @@ async function main(): Promise<void> {
   let settledThisMatch = false;
   let matchSeed = 1;
   let lastFailedAction: (() => Promise<void>) | null = null;
+  let homeNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function showHomeNotice(msg: string): void {
+    homeNotice.textContent = msg;
+    homeNotice.style.display = 'block';
+    if (homeNoticeTimer !== null) clearTimeout(homeNoticeTimer);
+    homeNoticeTimer = setTimeout(() => {
+      homeNotice.style.display = 'none';
+      homeNoticeTimer = null;
+    }, 6000);
+  }
+
+  function clearHomeNotice(): void {
+    homeNotice.style.display = 'none';
+    if (homeNoticeTimer !== null) {
+      clearTimeout(homeNoticeTimer);
+      homeNoticeTimer = null;
+    }
+  }
 
   const assets: RenderAssets = {
     sheets: [null, null],
@@ -335,6 +355,9 @@ async function main(): Promise<void> {
   }
 
   function switchView(next: ViewId): void {
+    if (activeView === 'home' && next !== 'home') {
+      clearHomeNotice();
+    }
     if (activeView === 'scan' && next !== 'scan') {
       stopCamera();
     }
@@ -494,12 +517,11 @@ async function main(): Promise<void> {
       clearNetworkError();
       await refreshCollection();
       const ch = CHARACTERS[fighter.characterId];
-      setScanStatus(
-        isNew
-          ? `獲得新格鬥家：${ch.name}（色#${fighter.paletteId}）！`
-          : `此 QRCode 已記錄：${ch.name} Lv.${fighter.level}（未重複扣次）。`,
-        'ok',
-      );
+      const msg = isNew
+        ? `獲得新格鬥家：${ch.name}（色#${fighter.paletteId}）！`
+        : `此 QRCode 已記錄：${ch.name} Lv.${fighter.level}（未重複扣次）。`;
+      setScanStatus(msg, 'ok');
+      showHomeNotice(msg);
       switchView('home');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -539,7 +561,9 @@ async function main(): Promise<void> {
       selectedId = fighter.id;
       await refreshCollection();
       const ch = CHARACTERS[fighter.characterId];
-      setScanStatus(`成功接收搬家角色：${ch.name} Lv.${fighter.level}！`, 'ok');
+      const msg = `成功接收搬家角色：${ch.name} Lv.${fighter.level}！`;
+      setScanStatus(msg, 'ok');
+      showHomeNotice(msg);
       switchView('home');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -655,9 +679,17 @@ async function main(): Promise<void> {
     settledThisMatch = true;
     settlementPanel.classList.add('visible');
 
+    const charA = CHARACTERS[state.fighters[0].characterId];
+    const charB = CHARACTERS[state.fighters[1].characterId];
+    const winnerText =
+      state.winner === 0
+        ? `1P ${charA.name} 獲勝！`
+        : state.winner === 1
+          ? `2P ${charB.name} 獲勝！`
+          : '平手！';
+
     if (activeMode !== 'cpu' || !activeP1Id) {
-      settlementTitle.textContent =
-        state.winner === 0 ? '1P 獲勝！' : state.winner === 1 ? '2P 獲勝！' : '平手！';
+      settlementTitle.textContent = winnerText;
       settlementDetail.textContent = '本機雙人對戰不計算經驗值。';
       return;
     }
@@ -676,7 +708,7 @@ async function main(): Promise<void> {
 
         clearNetworkError();
         await refreshCollection();
-        settlementTitle.textContent = `${outcomeLabel}！獲得 +${res.gainedXp} EXP`;
+        settlementTitle.textContent = `${winnerText}（${outcomeLabel} +${res.gainedXp} EXP）`;
         if (res.newLevel > res.oldLevel) {
           settlementDetail.textContent =
             `升級！Lv.${res.oldLevel} → Lv.${res.newLevel} ｜ ` +
@@ -691,7 +723,7 @@ async function main(): Promise<void> {
       } catch (err) {
         if (err instanceof ApiClientError && err.status === 425 && tooEarlyRetries < 2) {
           tooEarlyRetries += 1;
-          settlementTitle.textContent = outcomeLabel;
+          settlementTitle.textContent = winnerText;
           settlementDetail.textContent = '正在同步結算時間，稍後自動重試…';
           setTimeout(() => {
             void submitSettlement();
@@ -699,7 +731,7 @@ async function main(): Promise<void> {
           return;
         }
         const msg = err instanceof Error ? err.message : String(err);
-        settlementTitle.textContent = outcomeLabel;
+        settlementTitle.textContent = winnerText;
         settlementDetail.textContent = `經驗結算失敗：${msg}`;
         showNetworkError(`結算連線失敗：${msg}`, submitSettlement, err);
       }
