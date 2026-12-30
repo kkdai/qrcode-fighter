@@ -1,0 +1,201 @@
+import QRCode from 'qrcode';
+import { describe, expect, it } from 'vitest';
+import { generateFighter, qrHash } from '../gen/generate.ts';
+import { applyXp, statsAtLevel, xpToNext, XP_DRAW, XP_LOSS, XP_WIN } from '../gen/growth.ts';
+import {
+  DEV_GEN_SECRET,
+  LocalFighterSource,
+  generateRandomCpuFighter,
+} from './fighterSource.ts';
+import type { StorageLike } from './fighterSource.ts';
+import { decodeQrFromImageData, hashQrPayload } from './scanner.ts';
+
+class MemoryStorage implements StorageLike {
+  readonly map = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+}
+
+function renderQrToRgba(text: string, scale = 6, margin = 4): {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+} {
+  const qr = QRCode.create(text, { errorCorrectionLevel: 'M' });
+  const modules = qr.modules.size;
+  const dim = (modules + margin * 2) * scale;
+  const data = new Uint8ClampedArray(dim * dim * 4);
+
+  for (let y = 0; y < dim; y += 1) {
+    for (let x = 0; x < dim; x += 1) {
+      const mx = Math.floor(x / scale) - margin;
+      const my = Math.floor(y / scale) - margin;
+      const dark =
+        mx >= 0 && mx < modules && my >= 0 && my < modules && qr.modules.get(my, mx) === 1;
+      const c = dark ? 0 : 255;
+      const idx = (y * dim + x) * 4;
+      data[idx] = c;
+      data[idx + 1] = c;
+      data[idx + 2] = c;
+      data[idx + 3] = 255;
+    }
+  }
+  return { data, width: dim, height: dim };
+}
+
+describe('XP & level-up rules (SPEC section 4 & PLAYER.md M3)', () => {
+  it('awards win=100, loss=40, draw=40 and handles multi-level jumps and Lv.30 cap', () => {
+    expect(XP_WIN).toBe(100);
+    expect(XP_LOSS).toBe(40);
+    expect(XP_DRAW).toBe(40);
+
+    // Lv.1 needs 100 -> exact 100 levels up to Lv.2 with 0 xp
+    expect(applyXp(1, 0, 100)).toEqual({ level: 2, xp: 0, leveledUp: true });
+
+    // Multi-level jump: Lv.1 (needs 100) + Lv.2 (needs 120) = 220; 350 -> Lv.3 with 130 xp
+    expect(applyXp(1, 0, 350)).toEqual({ level: 3, xp: 130, leveledUp: true });
+
+    // Lv.29 needs 100 + 20*28 = 660; excess caps cleanly at Lv.30 with xp = 0
+    expect(xpToNext(29)).toBe(660);
+    expect(applyXp(29, 600, 100)).toEqual({ level: 30, xp: 0, leveledUp: true });
+
+    // Already Lv.30 stays Lv.30 with xp = 0
+    expect(applyXp(30, 0, 100)).toEqual({ level: 30, xp: 0, leveledUp: false });
+  });
+});
+
+describe('LocalFighterSource (scan, rescan, remove, battle XP, corrupted storage)', () => {
+  it('creates fighter on scan, returns same fighter on rescan keeping level/xp, and never stores raw text', async () => {
+    const storage = new MemoryStorage();
+    const source = new LocalFighterSource(storage, DEV_GEN_SECRET);
+
+    const rawText = 'secret-receipt-qr-payload-2026';
+    const hash = qrHash(rawText);
+
+    const first = await source.scan(hash);
+    expect(first.isNew).toBe(true);
+    expect(first.fighter.level).toBe(1);
+    expect(first.fighter.xp).toBe(0);
+    expect(first.fighter.qrHash).toBe(hash);
+
+    // Raw QR text must not appear anywhere in storage
+    const storedJson = [...storage.map.values()].join('\n');
+    expect(storedJson).not.toContain(rawText);
+    expect(storedJson).toContain(hash);
+
+    // Win a battle -> Lv.1 -> Lv.2
+    const xpRes = await source.recordBattleResult(first.fighter.id, 'win');
+    expect(xpRes.gainedXp).toBe(100);
+    expect(xpRes.oldLevel).toBe(1);
+    expect(xpRes.newLevel).toBe(2);
+    expect(xpRes.oldStats).toEqual(statsAtLevel(first.fighter, 1));
+    expect(xpRes.newStats).toEqual(statsAtLevel(first.fighter, 2));
+
+    // Rescan same QR -> returns existing fighter with Lv.2 preserved
+    const rescan = await source.scan(hash);
+    expect(rescan.isNew).toBe(false);
+    expect(rescan.fighter.id).toBe(first.fighter.id);
+    expect(rescan.fighter.level).toBe(2);
+    expect(await source.list()).toHaveLength(1);
+
+    // Loss & draw grant +40 each (Lv.2 needs 120 -> 40 + 40 = 80, still Lv.2)
+    const lossRes = await source.recordBattleResult(first.fighter.id, 'loss');
+    expect(lossRes.gainedXp).toBe(40);
+    expect(lossRes.fighter.xp).toBe(40);
+    const drawRes = await source.recordBattleResult(first.fighter.id, 'draw');
+    expect(drawRes.gainedXp).toBe(40);
+    expect(drawRes.fighter.xp).toBe(80);
+
+    // Remove & rescan -> recreates same fighter at Lv.1
+    await source.remove(first.fighter.id);
+    expect(await source.list()).toHaveLength(0);
+    const recreated = await source.scan(hash);
+    expect(recreated.isNew).toBe(true);
+    expect(recreated.fighter.level).toBe(1);
+    expect(recreated.fighter.characterId).toBe(first.fighter.characterId);
+    expect(recreated.fighter.moves).toEqual(first.fighter.moves);
+  });
+
+  it('recovers gracefully from corrupted or incompatible localStorage data without throwing', async () => {
+    const badPayloads = [
+      '{not-valid-json',
+      'null',
+      '42',
+      JSON.stringify({ version: 999, fighters: [] }),
+      JSON.stringify({ version: 1, fighters: 'not-an-array' }),
+    ];
+
+    for (const bad of badPayloads) {
+      const storage = new MemoryStorage();
+      storage.setItem('qrf:collection', bad);
+      const source = new LocalFighterSource(storage, DEV_GEN_SECRET);
+      expect(await source.list()).toEqual([]);
+      // Scanning still works cleanly after bad data
+      const res = await source.scan(qrHash('recovery-test'));
+      expect(res.isNew).toBe(true);
+    }
+
+    // Partially corrupted array: keeps valid fighter, filters out bad entries
+    const storage = new MemoryStorage();
+    const goodSource = new LocalFighterSource(storage, DEV_GEN_SECRET);
+    const { fighter: good } = await goodSource.scan(qrHash('valid-one'));
+    storage.setItem(
+      'qrf:collection',
+      JSON.stringify({
+        version: 1,
+        fighters: [
+          good,
+          { id: 'bad-hash', qrHash: 'INVALID', level: 1, xp: 0 },
+          { ...good, id: 'bad-moves', moves: [3, 2, 1] },
+          { ...good, id: 'bad-level', level: 99 },
+          null,
+        ],
+      }),
+    );
+    const listed = await goodSource.list();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]!.id).toBe(good.id);
+  });
+
+  it('generates valid random CPU fighters', () => {
+    const cpu = generateRandomCpuFighter(12345);
+    expect(cpu.ruleVersion).toBe('v1');
+    expect(cpu.characterId).toBeGreaterThanOrEqual(0);
+    expect(cpu.characterId).toBeLessThanOrEqual(5);
+  });
+});
+
+describe('QR image decode -> Fighter end-to-end', () => {
+  it('decodes a real generated QR code image and produces the exact deterministic Fighter', async () => {
+    const payload = 'https://qrcode-fighter.example/qr/night-market-01';
+    const { data, width, height } = renderQrToRgba(payload);
+
+    const decoded = decodeQrFromImageData(data, width, height);
+    expect(decoded).toBe(payload);
+
+    const hash = hashQrPayload(decoded!);
+    const storage = new MemoryStorage();
+    const source = new LocalFighterSource(storage, DEV_GEN_SECRET);
+    const { fighter, isNew } = await source.scan(hash);
+
+    expect(isNew).toBe(true);
+    const expected = generateFighter(qrHash(payload), DEV_GEN_SECRET);
+    expect({
+      ruleVersion: fighter.ruleVersion,
+      characterId: fighter.characterId,
+      paletteId: fighter.paletteId,
+      moves: fighter.moves,
+      base: fighter.base,
+      growthId: fighter.growthId,
+    }).toEqual(expected);
+  });
+
+  it('returns null when image contains no QR code', () => {
+    const blank = new Uint8ClampedArray(64 * 64 * 4).fill(255);
+    expect(decodeQrFromImageData(blank, 64, 64)).toBeNull();
+  });
+});

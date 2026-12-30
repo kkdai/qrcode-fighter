@@ -1,187 +1,490 @@
-import { CHARACTERS, MOVE_COMBINATIONS, PALETTE_COUNT } from '../gen/registry.ts';
-import type { CharacterId, Fighter, PaletteId } from '../gen/types.ts';
+import { statsAtLevel, xpToNext } from '../gen/growth.ts';
+import { CHARACTERS, GROWTHS, MAX_LEVEL } from '../gen/registry.ts';
+import type { OwnedFighter } from '../gen/types.ts';
 import {
   TICKS_PER_SECOND,
   cpuInput,
   createMatch,
+  getSpecial,
   step,
 } from '../sim/index.ts';
 import type { MatchState } from '../sim/index.ts';
+import {
+  LocalFighterSource,
+  generateRandomCpuFighter,
+} from './fighterSource.ts';
+import type { BattleOutcome, FighterSource } from './fighterSource.ts';
 import { KeyboardInput } from './input.ts';
 import type { GameMode } from './input.ts';
 import { renderMatch } from './render.ts';
 import type { RenderAssets } from './render.ts';
+import {
+  CameraQrScanner,
+  decodeQrFromImageFile,
+  hashQrPayload,
+} from './scanner.ts';
 import { loadCharacterSprite, loadEffects } from './sprites.ts';
+import { TouchInput } from './touch.ts';
+
+type ViewId = 'home' | 'scan' | 'battle';
+type LevelRule = 'free' | 'fair';
 
 const FIXED_DT_MS = 1000 / TICKS_PER_SECOND;
 const MAX_FRAME_DT_MS = 100;
 
-function clampLevel(raw: string): number {
-  const n = Math.floor(Number(raw));
-  if (!Number.isFinite(n)) return 15;
-  return Math.max(1, Math.min(30, n));
-}
-
-function populateSelects(
-  charEl: HTMLSelectElement,
-  palEl: HTMLSelectElement,
-  movesEl: HTMLSelectElement,
-  defaultChar: CharacterId,
-  defaultPal: PaletteId,
-  defaultComboIdx: number,
-): void {
-  for (const id of [0, 1, 2, 3, 4, 5] as CharacterId[]) {
-    const opt = document.createElement('option');
-    opt.value = String(id);
-    opt.textContent = CHARACTERS[id].name;
-    charEl.appendChild(opt);
-  }
-  charEl.value = String(defaultChar);
-
-  for (let p = 0; p < PALETTE_COUNT; p += 1) {
-    const opt = document.createElement('option');
-    opt.value = String(p);
-    opt.textContent = `色#${p}`;
-    palEl.appendChild(opt);
-  }
-  palEl.value = String(defaultPal);
-
-  const fillMoves = (): void => {
-    const cid = Number(charEl.value) as CharacterId;
-    const prev = movesEl.value || String(defaultComboIdx);
-    movesEl.innerHTML = '';
-    MOVE_COMBINATIONS.forEach((combo, idx) => {
-      const names = combo.map((slot) => CHARACTERS[cid].moves[slot]).join('/');
-      const opt = document.createElement('option');
-      opt.value = String(idx);
-      opt.textContent = names;
-      movesEl.appendChild(opt);
-    });
-    movesEl.value = prev;
-  };
-
-  fillMoves();
-  charEl.addEventListener('change', fillMoves);
-}
-
-function buildFighterFromUi(
-  charEl: HTMLSelectElement,
-  palEl: HTMLSelectElement,
-  movesEl: HTMLSelectElement,
-): Fighter {
-  const characterId = Number(charEl.value) as CharacterId;
-  const paletteId = Number(palEl.value) as PaletteId;
-  const combo = MOVE_COMBINATIONS[Number(movesEl.value)] ?? MOVE_COMBINATIONS[0]!;
-  return {
-    ruleVersion: 'v1',
-    characterId,
-    paletteId,
-    moves: [combo[0], combo[1], combo[2]],
-    base: { hp: 1000, atk: 100, def: 100 },
-    growthId: 0,
-  };
+function drawFighterThumb(canvas: HTMLCanvasElement, fighter: OwnedFighter, scale: number): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  void loadCharacterSprite(fighter.characterId, fighter.paletteId).then((sheet) => {
+    const act = sheet.meta.actions.idle;
+    const rect = act?.frames[0];
+    if (!act || !rect) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      sheet.canvas,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      canvas.width / 2 - act.anchor[0] * scale,
+      canvas.height - 12 - act.anchor[1] * scale,
+      rect.w * scale,
+      rect.h * scale,
+    );
+  });
 }
 
 function main(): void {
-  const canvas = document.getElementById('arena') as HTMLCanvasElement | null;
-  const modeSelect = document.getElementById('mode-select') as HTMLSelectElement | null;
-  const charA = document.getElementById('char-a') as HTMLSelectElement | null;
-  const palA = document.getElementById('pal-a') as HTMLSelectElement | null;
-  const movesA = document.getElementById('moves-a') as HTMLSelectElement | null;
-  const levelAInput = document.getElementById('level-a') as HTMLInputElement | null;
-  const charB = document.getElementById('char-b') as HTMLSelectElement | null;
-  const palB = document.getElementById('pal-b') as HTMLSelectElement | null;
-  const movesB = document.getElementById('moves-b') as HTMLSelectElement | null;
-  const levelBInput = document.getElementById('level-b') as HTMLInputElement | null;
-  const restartBtn = document.getElementById('restart-btn') as HTMLButtonElement | null;
-  const controlsHint = document.getElementById('controls-hint');
+  const source: FighterSource = new LocalFighterSource();
 
-  if (
-    !canvas ||
-    !modeSelect ||
-    !charA ||
-    !palA ||
-    !movesA ||
-    !levelAInput ||
-    !charB ||
-    !palB ||
-    !movesB ||
-    !levelBInput ||
-    !restartBtn ||
-    !controlsHint
-  ) {
-    throw new Error('Missing required DOM elements');
+  // Navigation & Views
+  const navBtns: Record<ViewId, HTMLButtonElement> = {
+    home: document.getElementById('nav-home') as HTMLButtonElement,
+    scan: document.getElementById('nav-scan') as HTMLButtonElement,
+    battle: document.getElementById('nav-battle') as HTMLButtonElement,
+  };
+  const views: Record<ViewId, HTMLElement> = {
+    home: document.getElementById('view-home') as HTMLElement,
+    scan: document.getElementById('view-scan') as HTMLElement,
+    battle: document.getElementById('view-battle') as HTMLElement,
+  };
+
+  // Home / Collection elements
+  const emptyGuide = document.getElementById('empty-guide') as HTMLElement;
+  const emptyScanBtn = document.getElementById('empty-scan-btn') as HTMLButtonElement;
+  const homeScanBtn = document.getElementById('home-scan-btn') as HTMLButtonElement;
+  const collectionSection = document.getElementById('collection-section') as HTMLElement;
+  const collectionCount = document.getElementById('collection-count') as HTMLElement;
+  const collectionGrid = document.getElementById('collection-grid') as HTMLElement;
+
+  // Detail elements
+  const detailCard = document.getElementById('detail-card') as HTMLElement;
+  const detailPreview = document.getElementById('detail-preview') as HTMLCanvasElement;
+  const detailName = document.getElementById('detail-name') as HTMLElement;
+  const detailMeta = document.getElementById('detail-meta') as HTMLElement;
+  const detailStats = document.getElementById('detail-stats') as HTMLElement;
+  const detailXpText = document.getElementById('detail-xp-text') as HTMLElement;
+  const detailXpFill = document.getElementById('detail-xp-fill') as HTMLElement;
+  const detailMoves = document.getElementById('detail-moves') as HTMLElement;
+  const detailBattleBtn = document.getElementById('detail-battle-btn') as HTMLButtonElement;
+  const detailDeleteBtn = document.getElementById('detail-delete-btn') as HTMLButtonElement;
+
+  // Scanner elements
+  const btnStartCam = document.getElementById('btn-start-cam') as HTMLButtonElement;
+  const btnStopCam = document.getElementById('btn-stop-cam') as HTMLButtonElement;
+  const inputQrFile = document.getElementById('input-qr-file') as HTMLInputElement;
+  const scanVideo = document.getElementById('scan-video') as HTMLVideoElement;
+  const devTextBox = document.getElementById('dev-text-box') as HTMLElement;
+  const inputDevText = document.getElementById('input-dev-text') as HTMLInputElement;
+  const btnDevScan = document.getElementById('btn-dev-scan') as HTMLButtonElement;
+  const scanStatus = document.getElementById('scan-status') as HTMLElement;
+
+  // Battle elements
+  const modeSelect = document.getElementById('mode-select') as HTMLSelectElement;
+  const ruleSelect = document.getElementById('rule-select') as HTMLSelectElement;
+  const pickP1 = document.getElementById('pick-p1') as HTMLSelectElement;
+  const pickP2Wrap = document.getElementById('pick-p2-wrap') as HTMLElement;
+  const pickP2 = document.getElementById('pick-p2') as HTMLSelectElement;
+  const btnStartMatch = document.getElementById('btn-start-match') as HTMLButtonElement;
+  const battleSetupMsg = document.getElementById('battle-setup-msg') as HTMLElement;
+  const arenaWrap = document.getElementById('arena-wrap') as HTMLElement;
+  const canvas = document.getElementById('arena') as HTMLCanvasElement;
+  const ctx = canvas.getContext('2d')!;
+  const touchControlsEl = document.getElementById('touch-controls') as HTMLElement;
+  const controlsHint = document.getElementById('controls-hint') as HTMLElement;
+  const settlementPanel = document.getElementById('settlement-panel') as HTMLElement;
+  const settlementTitle = document.getElementById('settlement-title') as HTMLElement;
+  const settlementDetail = document.getElementById('settlement-detail') as HTMLElement;
+  const btnRematch = document.getElementById('btn-rematch') as HTMLButtonElement;
+  const btnBackHome = document.getElementById('btn-back-home') as HTMLButtonElement;
+
+  // Dev-only text input (hidden in production builds)
+  if (import.meta.env.DEV) {
+    devTextBox.style.display = 'flex';
   }
 
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Failed to acquire 2D canvas context');
-  }
-
-  populateSelects(charA, palA, movesA, 0, 0, 0);
-  populateSelects(charB, palB, movesB, 1, 6, 4);
-
+  const cameraScanner = new CameraQrScanner(scanVideo);
   const keyboard = new KeyboardInput(window);
-  let mode: GameMode = modeSelect.value === 'pvp' ? 'pvp' : 'cpu';
+  const touch = new TouchInput();
+  touch.bindContainer(touchControlsEl);
+
+  let collection: OwnedFighter[] = [];
+  let selectedId: string | null = null;
+  let activeView: ViewId = 'home';
+
+  let matchState: MatchState | null = null;
+  let activeMode: GameMode = 'cpu';
+  let activeP1Id: string | null = null;
+  let settledThisMatch = false;
   let matchSeed = 1;
-  let state: MatchState;
 
   const assets: RenderAssets = {
     sheets: [null, null],
     effects: null,
   };
-
   void loadEffects().then((fx) => {
     assets.effects = fx;
   });
 
-  const updateControlsHint = (): void => {
-    controlsHint.textContent =
-      mode === 'cpu'
-        ? '1P：方向鍵移動（左右雙擊跑）、J 攻、K 跳、L 防；特技：防+前/上/下+攻'
-        : '1P：WASD + F攻/G跳/H防 ｜ 2P：方向鍵 + J攻/K跳/L防 ｜ 特技：防+前/上/下+攻';
-  };
+  function setScanStatus(msg: string, kind: 'normal' | 'ok' | 'error' = 'normal'): void {
+    scanStatus.textContent = msg;
+    scanStatus.className = `status-msg${kind === 'normal' ? '' : ` ${kind}`}`;
+  }
 
-  const startMatch = (): void => {
-    const levelA = clampLevel(levelAInput.value);
-    const levelB = clampLevel(levelBInput.value);
-    levelAInput.value = String(levelA);
-    levelBInput.value = String(levelB);
+  function stopCamera(): void {
+    cameraScanner.stop();
+    scanVideo.style.display = 'none';
+    btnStartCam.style.display = 'inline-block';
+    btnStopCam.style.display = 'none';
+  }
+
+  function switchView(next: ViewId): void {
+    if (activeView === 'scan' && next !== 'scan') {
+      stopCamera();
+    }
+    activeView = next;
+    for (const id of ['home', 'scan', 'battle'] as ViewId[]) {
+      views[id].classList.toggle('active', id === next);
+      navBtns[id].classList.toggle('active', id === next);
+    }
+    if (next === 'battle') {
+      syncBattlePickers();
+    }
+  }
+
+  function renderDetail(f: OwnedFighter | null): void {
+    if (!f) {
+      detailCard.style.display = 'none';
+      return;
+    }
+    detailCard.style.display = 'block';
+    const ch = CHARACTERS[f.characterId];
+    const gr = GROWTHS[f.growthId];
+    const st = statsAtLevel(f, f.level);
+    const need = f.level < MAX_LEVEL ? xpToNext(f.level) : 0;
+
+    drawFighterThumb(detailPreview, f, 1.5);
+    detailName.textContent = `${ch.name} Lv.${f.level}`;
+    detailMeta.textContent = `定位：${ch.role} ｜ 配色 #${f.paletteId} ｜ 成長：${gr.name} (${gr.curve}, +${gr.bonus.hp}%/+${gr.bonus.atk}%/+${gr.bonus.def}%)`;
+    detailStats.textContent = `HP ${st.hp} / ATK ${st.atk} / DEF ${st.def}`;
+    if (f.level >= MAX_LEVEL) {
+      detailXpText.textContent = '已達最高等級 Lv.30';
+      detailXpFill.style.width = '100%';
+    } else {
+      detailXpText.textContent = `經驗值：${f.xp} / ${need}`;
+      detailXpFill.style.width = `${Math.min(100, Math.round((f.xp / need) * 100))}%`;
+    }
+
+    const cmds = ['防+前+攻', '防+上+攻', '防+下+攻'] as const;
+    detailMoves.innerHTML = f.moves
+      .map((slot, idx) => {
+        const sp = getSpecial(f.characterId, slot);
+        return `<div><strong>${cmds[idx]}</strong> ${sp.name}（${sp.kind}，冷卻 ${sp.cooldownSec}s）</div>`;
+      })
+      .join('');
+  }
+
+  function renderCollection(): void {
+    collectionCount.textContent = String(collection.length);
+    const empty = collection.length === 0;
+    emptyGuide.style.display = empty ? 'flex' : 'none';
+    collectionSection.style.display = empty ? 'none' : 'block';
+
+    collectionGrid.innerHTML = '';
+    for (const f of collection) {
+      const ch = CHARACTERS[f.characterId];
+      const need = f.level < MAX_LEVEL ? xpToNext(f.level) : 1;
+      const pct = f.level >= MAX_LEVEL ? 100 : Math.min(100, Math.round((f.xp / need) * 100));
+
+      const card = document.createElement('div');
+      card.className = `fighter-card${f.id === selectedId ? ' selected' : ''}`;
+
+      const thumb = document.createElement('canvas');
+      thumb.width = 96;
+      thumb.height = 96;
+      drawFighterThumb(thumb, f, 0.95);
+
+      const title = document.createElement('div');
+      title.style.fontWeight = '700';
+      title.style.fontSize = '14px';
+      title.textContent = `${ch.name} Lv.${f.level}`;
+
+      const sub = document.createElement('div');
+      sub.style.fontSize = '12px';
+      sub.style.color = '#94a3b8';
+      sub.textContent = `色#${f.paletteId} · ${GROWTHS[f.growthId].name}`;
+
+      const bar = document.createElement('div');
+      bar.className = 'xp-bar';
+      const fill = document.createElement('div');
+      fill.className = 'xp-bar-fill';
+      fill.style.width = `${pct}%`;
+      bar.appendChild(fill);
+
+      card.append(thumb, title, sub, bar);
+      card.addEventListener('click', () => {
+        selectedId = f.id;
+        renderCollection();
+      });
+      collectionGrid.appendChild(card);
+    }
+
+    const active = collection.find((f) => f.id === selectedId) ?? collection[0] ?? null;
+    selectedId = active ? active.id : null;
+    renderDetail(active);
+  }
+
+  function syncBattlePickers(): void {
+    const mode = (modeSelect.value === 'pvp' ? 'pvp' : 'cpu') as GameMode;
+    pickP2Wrap.style.display = mode === 'pvp' ? 'inline-flex' : 'none';
+
+    const prev1 = pickP1.value || selectedId || '';
+    const prev2 = pickP2.value || '';
+    pickP1.innerHTML = '';
+    pickP2.innerHTML = '';
+
+    for (const f of collection) {
+      const ch = CHARACTERS[f.characterId];
+      const label = `${ch.name} Lv.${f.level} (色#${f.paletteId})`;
+      const o1 = document.createElement('option');
+      o1.value = f.id;
+      o1.textContent = label;
+      pickP1.appendChild(o1);
+
+      const o2 = document.createElement('option');
+      o2.value = f.id;
+      o2.textContent = label;
+      pickP2.appendChild(o2);
+    }
+
+    if (collection.some((f) => f.id === prev1)) pickP1.value = prev1;
+    if (collection.some((f) => f.id === prev2)) {
+      pickP2.value = prev2;
+    } else if (collection.length > 1) {
+      pickP2.value = collection[1]!.id;
+    }
+
+    const enough = mode === 'cpu' ? collection.length >= 1 : collection.length >= 1;
+    btnStartMatch.disabled = !enough;
+    battleSetupMsg.textContent = enough ? '' : '請先至「掃描 QR」取得至少一名格鬥家才能開始對戰。';
+  }
+
+  async function refreshCollection(): Promise<void> {
+    collection = await source.list();
+    renderCollection();
+    syncBattlePickers();
+  }
+
+  async function handleScannedHash(hash: string): Promise<void> {
+    try {
+      const { fighter, isNew } = await source.scan(hash);
+      selectedId = fighter.id;
+      await refreshCollection();
+      const ch = CHARACTERS[fighter.characterId];
+      setScanStatus(
+        isNew
+          ? `獲得新格鬥家：${ch.name}（色#${fighter.paletteId}）！`
+          : `此 QRCode 已擁有：${ch.name} Lv.${fighter.level}（回傳同一名角色）。`,
+        'ok',
+      );
+      switchView('home');
+    } catch (err) {
+      setScanStatus(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }
+
+  function startBattle(): void {
+    const mode = (modeSelect.value === 'pvp' ? 'pvp' : 'cpu') as GameMode;
+    const rule = (ruleSelect.value === 'fair' ? 'fair' : 'free') as LevelRule;
+    const p1 = collection.find((f) => f.id === pickP1.value);
+    if (!p1) {
+      battleSetupMsg.textContent = '請先選擇 1P 格鬥家。';
+      return;
+    }
+
+    activeMode = mode;
+    activeP1Id = p1.id;
+    settledThisMatch = false;
+    settlementPanel.classList.remove('visible');
+    arenaWrap.style.display = 'flex';
     keyboard.clear();
+    touch.clear();
 
-    const fA = buildFighterFromUi(charA, palA, movesA);
-    const fB = buildFighterFromUi(charB, palB, movesB);
+    const p1Level = rule === 'fair' ? 15 : p1.level;
+    let p2Fighter = generateRandomCpuFighter(matchSeed * 997 + Date.now());
+    let p2Level = p1Level;
 
-    state = createMatch({
+    if (mode === 'pvp') {
+      const p2 = collection.find((f) => f.id === pickP2.value) ?? p1;
+      p2Fighter = p2;
+      p2Level = rule === 'fair' ? 15 : p2.level;
+    }
+
+    matchState = createMatch({
       fighters: [
-        { fighter: fA, level: levelA },
-        { fighter: fB, level: levelB },
+        { fighter: p1, level: p1Level },
+        { fighter: p2Fighter, level: p2Level },
       ],
       seed: matchSeed,
     });
     matchSeed += 1;
 
-    void loadCharacterSprite(fA.characterId, fA.paletteId).then((s) => {
+    controlsHint.textContent =
+      mode === 'cpu'
+        ? '1P：方向鍵/虛擬鍵移動（雙擊跑）、J 攻、K 跳、L 防；特技：防+前/上/下+攻'
+        : '1P：WASD + F/G/H ｜ 2P：方向鍵 + J/K/L ｜ 特技：防+前/上/下+攻';
+
+    assets.sheets = [null, null];
+    void loadCharacterSprite(p1.characterId, p1.paletteId).then((s) => {
       assets.sheets[0] = s;
     });
-    void loadCharacterSprite(fB.characterId, fB.paletteId).then((s) => {
+    void loadCharacterSprite(p2Fighter.characterId, p2Fighter.paletteId).then((s) => {
       assets.sheets[1] = s;
     });
-  };
+  }
 
-  modeSelect.addEventListener('change', () => {
-    mode = modeSelect.value === 'pvp' ? 'pvp' : 'cpu';
-    updateControlsHint();
-    startMatch();
+  async function settleBattleIfNeeded(state: MatchState): Promise<void> {
+    if (settledThisMatch || state.winner === null) return;
+    settledThisMatch = true;
+    settlementPanel.classList.add('visible');
+
+    if (activeMode !== 'cpu' || !activeP1Id) {
+      settlementTitle.textContent =
+        state.winner === 0 ? '1P 獲勝！' : state.winner === 1 ? '2P 獲勝！' : '平手！';
+      settlementDetail.textContent = '本機雙人對戰不計算經驗值。';
+      return;
+    }
+
+    const outcome: BattleOutcome =
+      state.winner === 0 ? 'win' : state.winner === 1 ? 'loss' : 'draw';
+    const outcomeLabel = outcome === 'win' ? '勝利' : outcome === 'loss' ? '敗北' : '平手';
+
+    try {
+      const res = await source.recordBattleResult(activeP1Id, outcome);
+      await refreshCollection();
+      settlementTitle.textContent = `${outcomeLabel}！獲得 +${res.gainedXp} EXP`;
+      if (res.newLevel > res.oldLevel) {
+        settlementDetail.textContent =
+          `升級！Lv.${res.oldLevel} → Lv.${res.newLevel} ｜ ` +
+          `HP ${res.oldStats.hp}→${res.newStats.hp}、` +
+          `ATK ${res.oldStats.atk}→${res.newStats.atk}、` +
+          `DEF ${res.oldStats.def}→${res.newStats.def}`;
+      } else if (res.newLevel >= MAX_LEVEL) {
+        settlementDetail.textContent = `已達最高等級 Lv.${MAX_LEVEL}。`;
+      } else {
+        settlementDetail.textContent = `目前 Lv.${res.newLevel}（EXP ${res.fighter.xp} / ${xpToNext(res.newLevel)}）`;
+      }
+    } catch (err) {
+      settlementTitle.textContent = `${outcomeLabel}`;
+      settlementDetail.textContent = `經驗結算失敗：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  // Wire events
+  navBtns.home.addEventListener('click', () => switchView('home'));
+  navBtns.scan.addEventListener('click', () => switchView('scan'));
+  navBtns.battle.addEventListener('click', () => switchView('battle'));
+  emptyScanBtn.addEventListener('click', () => switchView('scan'));
+  homeScanBtn.addEventListener('click', () => switchView('scan'));
+
+  detailBattleBtn.addEventListener('click', () => {
+    switchView('battle');
+    if (selectedId) pickP1.value = selectedId;
   });
 
-  restartBtn.addEventListener('click', () => {
-    startMatch();
+  detailDeleteBtn.addEventListener('click', async () => {
+    if (!selectedId) return;
+    await source.remove(selectedId);
+    selectedId = null;
+    await refreshCollection();
   });
 
-  updateControlsHint();
-  startMatch();
+  btnStartCam.addEventListener('click', async () => {
+    setScanStatus('正在啟動相機…');
+    scanVideo.style.display = 'block';
+    btnStartCam.style.display = 'none';
+    btnStopCam.style.display = 'inline-block';
+    try {
+      await cameraScanner.start((hash) => {
+        stopCamera();
+        void handleScannedHash(hash);
+      });
+      setScanStatus('請將鏡頭對準 QRCode…');
+    } catch (err) {
+      stopCamera();
+      setScanStatus(err instanceof Error ? err.message : String(err), 'error');
+    }
+  });
 
+  btnStopCam.addEventListener('click', () => {
+    stopCamera();
+    setScanStatus('已關閉相機。');
+  });
+
+  inputQrFile.addEventListener('change', async () => {
+    const file = inputQrFile.files?.[0];
+    inputQrFile.value = '';
+    if (!file) return;
+    setScanStatus('正在解析圖片中的 QRCode…');
+    try {
+      const decoded = await decodeQrFromImageFile(file);
+      if (decoded === null) {
+        setScanStatus('圖片中找不到 QRCode，請換一張更清晰的照片。', 'error');
+        return;
+      }
+      const hash = hashQrPayload(decoded);
+      await handleScannedHash(hash);
+    } catch (err) {
+      setScanStatus(err instanceof Error ? err.message : String(err), 'error');
+    }
+  });
+
+  btnDevScan.addEventListener('click', () => {
+    const text = inputDevText.value;
+    if (text.length === 0) {
+      setScanStatus('請輸入至少 1 個字元。', 'error');
+      return;
+    }
+    const hash = hashQrPayload(text);
+    inputDevText.value = '';
+    void handleScannedHash(hash);
+  });
+
+  modeSelect.addEventListener('change', () => syncBattlePickers());
+  btnStartMatch.addEventListener('click', () => startBattle());
+  btnRematch.addEventListener('click', () => startBattle());
+  btnBackHome.addEventListener('click', () => {
+    matchState = null;
+    arenaWrap.style.display = 'none';
+    switchView('home');
+  });
+
+  // Initial load
+  void refreshCollection();
+
+  // Fixed-timestep battle loop
   let lastTime = performance.now();
   let accumulator = 0;
 
@@ -191,17 +494,26 @@ function main(): void {
     accumulator += frameDt;
 
     while (accumulator >= FIXED_DT_MS) {
-      if (state.winner === null) {
-        const [inA, inB] = keyboard.readPlayerInputs(mode);
-        const inputB = mode === 'cpu' ? cpuInput(state, 1) : inB;
-        state = step(state, [inA, inputB]);
-      } else {
-        state = step(state, [0, 0]);
+      if (activeView === 'battle' && matchState !== null) {
+        if (matchState.winner === null) {
+          const [kbA, kbB] = keyboard.readPlayerInputs(activeMode);
+          const inA = kbA | touch.readInput();
+          const inB = activeMode === 'cpu' ? cpuInput(matchState, 1) : kbB;
+          matchState = step(matchState, [inA, inB]);
+          if (matchState.winner !== null) {
+            void settleBattleIfNeeded(matchState);
+          }
+        } else {
+          matchState = step(matchState, [0, 0]);
+        }
       }
       accumulator -= FIXED_DT_MS;
     }
 
-    renderMatch(ctx, state, assets);
+    if (activeView === 'battle' && matchState !== null) {
+      renderMatch(ctx, matchState, assets);
+    }
+
     requestAnimationFrame(loop);
   };
 

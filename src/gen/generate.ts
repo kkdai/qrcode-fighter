@@ -1,4 +1,6 @@
-import { createHash, createHmac } from 'node:crypto';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import {
   CHARACTER_COUNT,
   GROWTH_COUNT,
@@ -15,7 +17,7 @@ import type {
   Stats,
 } from './types.ts';
 
-export { statsAtLevel, xpToNext } from './growth.ts';
+export { applyXp, statsAtLevel, xpToNext, XP_DRAW, XP_LOSS, XP_WIN } from './growth.ts';
 
 const QR_HASH_PATTERN = /^[0-9a-f]{64}$/;
 const BUDGET_MIN = 2850;
@@ -49,7 +51,7 @@ function balanceStats(hp: number, atk: number, def: number): Stats {
 }
 
 export function qrHash(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
+  return bytesToHex(sha256(utf8ToBytes(text)));
 }
 
 export function generateFighter(hash: string, secret: string): Fighter {
@@ -60,17 +62,20 @@ export function generateFighter(hash: string, secret: string): Fighter {
     throw new Error('secret must be a non-empty string');
   }
 
-  const seed = createHmac('sha256', secret)
-    .update(`qrf:${RULE_VERSION}:${hash}`, 'utf8')
-    .digest();
+  const seed = hmac(
+    sha256,
+    utf8ToBytes(secret),
+    utf8ToBytes(`qrf:${RULE_VERSION}:${hash}`),
+  );
+  const view = new DataView(seed.buffer, seed.byteOffset, seed.byteLength);
 
-  const w0 = seed.readUInt32BE(0);
-  const w1 = seed.readUInt32BE(4);
-  const w2 = seed.readUInt32BE(8);
-  const w3 = seed.readUInt32BE(12);
-  const w4 = seed.readUInt32BE(16);
-  const w5 = seed.readUInt32BE(20);
-  const w6 = seed.readUInt32BE(24);
+  const w0 = view.getUint32(0, false);
+  const w1 = view.getUint32(4, false);
+  const w2 = view.getUint32(8, false);
+  const w3 = view.getUint32(12, false);
+  const w4 = view.getUint32(16, false);
+  const w5 = view.getUint32(20, false);
+  const w6 = view.getUint32(24, false);
   // w7 (offset 28) is reserved by spec
 
   const characterId = (w0 % CHARACTER_COUNT) as CharacterId;

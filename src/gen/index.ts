@@ -1,5 +1,5 @@
 export { generateFighter, qrHash } from './generate.ts';
-export { statsAtLevel, xpToNext } from './growth.ts';
+export { applyXp, statsAtLevel, xpToNext, XP_DRAW, XP_LOSS, XP_WIN } from './growth.ts';
 export {
   CHARACTERS,
   CHARACTER_COUNT,
