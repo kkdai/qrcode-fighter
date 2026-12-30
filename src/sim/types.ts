@@ -101,6 +101,7 @@ export type FighterState = {
   action: ActionId;
   actionTick: number;
   hurtDuration: number;
+  comboHits: number;
   hasHit: boolean;
   usedAirAttack: boolean;
   prevInput: Input;

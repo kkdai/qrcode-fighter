@@ -109,6 +109,8 @@ function main(): void {
         const [inA, inB] = keyboard.readPlayerInputs(mode);
         const inputB = mode === 'cpu' ? cpuInput(state, 1) : inB;
         state = step(state, [inA, inputB]);
+      } else {
+        state = step(state, [0, 0]);
       }
       accumulator -= FIXED_DT_MS;
     }

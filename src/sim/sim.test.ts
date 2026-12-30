@@ -101,7 +101,7 @@ describe('replay determinism and golden hash', () => {
     const h1 = hashState(m1);
     const h2 = hashState(m2);
     expect(h1).toBe(h2);
-    expect(h1).toBe('86301843b4b61a3e30ad08329e6a67b4');
+    expect(h1).toBe('24f4dc6e0e5baa4aa9ba251eccc62b74');
 
     // Verify JSON serializability
     expect(JSON.parse(JSON.stringify(m1))).toEqual(m1);
@@ -189,6 +189,19 @@ describe('mirror symmetry (A/B swap with mirrored inputs)', () => {
     expect(state.fighters[1].hp).toBe(960);
     expect(state.fighters[0].action).toBe('hurt');
     expect(state.fighters[1].action).toBe('hurt');
+
+    // Verify ENTIRE mirrored state matches after same-tick mutual hit (including hasHit & comboHits)
+    const [fA, fB] = state.fighters;
+    expect(fA.hasHit).toBe(false);
+    expect(fB.hasHit).toBe(false);
+    expect(fB).toEqual({
+      ...fA,
+      x: STAGE_MAX_X - fA.x,
+      vx: fA.vx === 0 ? 0 : -fA.vx,
+      facing: -fA.facing,
+      prevInput: mirrorInput(fA.prevInput),
+      lastTapDir: fA.lastTapDir === 0 ? 0 : -fA.lastTapDir,
+    });
 
     // Now test simultaneous KO
     let koState: MatchState = {
@@ -392,6 +405,123 @@ describe('damage, defense, knockdown, airAttack, and timeout rules', () => {
     const resTie = step(tieState, [0, 0]);
     expect(resTie.winner).toBe('draw');
     expect(resTie.endReason).toBe('timeout');
+  });
+
+  it('prevents infinite jab1 loop by forcing knockdown on 3rd consecutive hit while in hurt', () => {
+    let state = createMatch({
+      fighters: [
+        { fighter: FIGHTER_A, level: 1 },
+        { fighter: FIGHTER_A, level: 1 },
+      ],
+      seed: 1,
+    });
+    state = {
+      ...state,
+      fighters: [
+        { ...state.fighters[0], x: 35000, facing: 1 },
+        { ...state.fighters[1], x: 40000, facing: -1 },
+      ],
+    };
+
+    // Attacker spams ONLY jab1 (waits until idle, then presses attack — never cancels into jab2)
+    let consecutiveHitsBeforeKnockdown = 0;
+    let knockedDown = false;
+    let prevHp = state.fighters[1].hp;
+
+    for (let t = 0; t < 120; t += 1) {
+      const aInput: Input =
+        state.fighters[0].action === 'idle' && (state.fighters[0].prevInput & INPUT_ATTACK) === 0
+          ? INPUT_ATTACK
+          : 0;
+      state = step(state, [aInput, 0]);
+
+      // Ensure attacker never used jab2/jab3
+      expect(state.fighters[0].action).not.toBe('jab2');
+      expect(state.fighters[0].action).not.toBe('jab3');
+
+      if (state.fighters[1].hp < prevHp) {
+        consecutiveHitsBeforeKnockdown += 1;
+        prevHp = state.fighters[1].hp;
+        if (state.fighters[1].action === 'fall') {
+          knockedDown = true;
+          break;
+        }
+      }
+    }
+
+    expect(knockedDown).toBe(true);
+    expect(consecutiveHitsBeforeKnockdown).toBe(3);
+    expect(state.fighters[1].comboHits).toBe(0);
+  });
+
+  it('continues settling airborne fighters after winner is decided, then freezes state once all land', () => {
+    const base = createMatch({
+      fighters: [
+        { fighter: FIGHTER_A, level: 1 },
+        { fighter: FIGHTER_A, level: 1 },
+      ],
+      seed: 1,
+    });
+
+    // Place A airborne in jump, B airborne with low HP about to be KO'd by timeout or hit
+    // Case 1: B is KO'd in mid-air while A is also airborne
+    let state: MatchState = {
+      ...base,
+      fighters: [
+        {
+          ...base.fighters[0],
+          x: 35000,
+          y: 2000,
+          vy: 200,
+          facing: 1,
+          action: 'airAttack',
+          actionTick: 4,
+          hasHit: false,
+        },
+        {
+          ...base.fighters[1],
+          x: 40000,
+          y: 3000,
+          vy: 100,
+          hp: 10,
+          facing: -1,
+          action: 'jump',
+          actionTick: 5,
+        },
+      ],
+    };
+
+    // Hit connects in mid-air -> B is KO'd with y > 0, winner = 0
+    state = step(state, [0, 0]);
+    expect(state.winner).toBe(0);
+    expect(state.endReason).toBe('ko');
+    expect(state.fighters[1].hp).toBe(0);
+    expect(state.fighters[1].action).toBe('ko');
+    expect(state.fighters[0].y).toBeGreaterThan(0);
+    expect(state.fighters[1].y).toBeGreaterThan(0);
+
+    const winnerBefore = state.winner;
+    const hpABefore = state.fighters[0].hp;
+
+    // Step until both land
+    let safety = 0;
+    while ((state.fighters[0].y > 0 || state.fighters[1].y > 0) && safety < 120) {
+      state = step(state, [INPUT_ATTACK, INPUT_ATTACK]);
+      // Winner and HP must not change after match end
+      expect(state.winner).toBe(winnerBefore);
+      expect(state.fighters[0].hp).toBe(hpABefore);
+      expect(state.fighters[1].hp).toBe(0);
+      safety += 1;
+    }
+
+    expect(state.fighters[0].y).toBe(0);
+    expect(state.fighters[1].y).toBe(0);
+    expect(state.fighters[0].action).toBe('idle');
+    expect(state.fighters[1].action).toBe('ko');
+
+    // Once both have landed, step() must return the exact same state object
+    const frozen = step(state, [INPUT_RIGHT | INPUT_ATTACK, INPUT_LEFT | INPUT_JUMP]);
+    expect(frozen).toBe(state);
   });
 
   it('parses defend+direction+attack special command hook for M2', () => {

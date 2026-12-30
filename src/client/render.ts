@@ -3,6 +3,7 @@ import {
   ACTIONS,
   CHAR_HEIGHT,
   MAX_TICKS,
+  STAGE_MAX_X,
   STAGE_MAX_Z,
   TICKS_PER_SECOND,
   UNIT_PER_PX,
@@ -12,11 +13,13 @@ import { PALETTES } from './palettes.ts';
 
 const CANVAS_W = 800;
 const CANVAS_H = 450;
+const STAGE_MARGIN_X = 48;
+const STAGE_DRAW_W = CANVAS_W - STAGE_MARGIN_X * 2;
 const FLOOR_TOP_Y = 230;
 const FLOOR_HEIGHT = STAGE_MAX_Z / UNIT_PER_PX; // 200px
 
 function worldToScreen(x: number, y: number, z: number): { sx: number; sy: number; groundY: number } {
-  const sx = x / UNIT_PER_PX;
+  const sx = STAGE_MARGIN_X + (x / STAGE_MAX_X) * STAGE_DRAW_W;
   const groundY = FLOOR_TOP_Y + z / UNIT_PER_PX;
   const sy = groundY - y / UNIT_PER_PX;
   return { sx, sy, groundY };
@@ -63,7 +66,12 @@ function drawStage(ctx: CanvasRenderingContext2D): void {
   ctx.stroke();
 }
 
-function drawFighter(ctx: CanvasRenderingContext2D, f: FighterState, label: string): void {
+function drawFighter(
+  ctx: CanvasRenderingContext2D,
+  f: FighterState,
+  label: string,
+  labelOffsetY: number,
+): void {
   const palette = PALETTES[f.paletteId];
   const { sx, sy, groundY } = worldToScreen(f.x, f.y, f.z);
   const bodyH = CHAR_HEIGHT / UNIT_PER_PX; // 80px
@@ -133,7 +141,7 @@ function drawFighter(ctx: CanvasRenderingContext2D, f: FighterState, label: stri
       (spec.activeUntilLand !== undefined && f.actionTick >= spec.activeUntilLand && f.y > 0);
 
     if (isActive) {
-      const rangePx = spec.hitboxRange / UNIT_PER_PX;
+      const rangePx = (spec.hitboxRange / STAGE_MAX_X) * STAGE_DRAW_W;
       const hitX = f.facing === 1 ? sx : sx - rangePx;
       ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
       ctx.strokeStyle = '#fbbf24';
@@ -144,11 +152,14 @@ function drawFighter(ctx: CanvasRenderingContext2D, f: FighterState, label: stri
   }
   ctx.restore();
 
-  // Player tag + current action name above head
+  // Player tag + current action name above head (clamped horizontally inside canvas)
+  const labelText = `${label} · ${f.action}`;
+  const labelX = Math.max(48, Math.min(CANVAS_W - 48, sx));
+  const labelY = sy - bodyH - 8 + labelOffsetY;
   ctx.font = 'bold 12px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillStyle = '#e2e8f0';
-  ctx.fillText(`${label} · ${f.action}`, sx, sy - bodyH - 8);
+  ctx.fillText(labelText, labelX, labelY);
 }
 
 function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
@@ -226,15 +237,21 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
 export function renderMatch(ctx: CanvasRenderingContext2D, state: MatchState): void {
   drawStage(ctx);
 
+  // Detect close nameplates and stagger 2P upward so labels never overlap
+  const posA = worldToScreen(state.fighters[0].x, state.fighters[0].y, state.fighters[0].z);
+  const posB = worldToScreen(state.fighters[1].x, state.fighters[1].y, state.fighters[1].z);
+  const labelsOverlap =
+    Math.abs(posA.sx - posB.sx) < 110 && Math.abs(posA.sy - posB.sy) < 18;
+
   // Depth sort by z (smaller z = further back, drawn first)
-  const drawOrder: Array<{ fighter: FighterState; label: string }> = [
-    { fighter: state.fighters[0], label: '1P' },
-    { fighter: state.fighters[1], label: '2P' },
+  const drawOrder: Array<{ fighter: FighterState; label: string; labelOffsetY: number }> = [
+    { fighter: state.fighters[0], label: '1P', labelOffsetY: 0 },
+    { fighter: state.fighters[1], label: '2P', labelOffsetY: labelsOverlap ? -18 : 0 },
   ];
   drawOrder.sort((a, b) => a.fighter.z - b.fighter.z);
 
   for (const item of drawOrder) {
-    drawFighter(ctx, item.fighter, item.label);
+    drawFighter(ctx, item.fighter, item.label, item.labelOffsetY);
   }
 
   drawHud(ctx, state);

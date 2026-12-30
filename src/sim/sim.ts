@@ -112,6 +112,7 @@ function createFighterState(
     action: 'idle',
     actionTick: 0,
     hurtDuration: 0,
+    comboHits: 0,
     hasHit: false,
     usedAirAttack: false,
     prevInput: 0,
@@ -138,6 +139,9 @@ function enterAction(f: FighterState, action: ActionId): void {
   f.action = action;
   f.actionTick = 0;
   f.hasHit = false;
+  if (action !== 'hurt') {
+    f.comboHits = 0;
+  }
   if (action === 'idle' || action === 'walk' || action === 'defend' || action === 'airLand') {
     f.usedAirAttack = false;
   }
@@ -383,19 +387,25 @@ function applyHit(defender: FighterState, hit: HitEvent): void {
   defender.hp = Math.max(0, defender.hp - damage);
 
   if (defender.hp === 0) {
+    const wasAirborne = defender.y > 0;
     enterAction(defender, 'ko');
     defender.vx = 0;
-    defender.vy = 0;
     defender.vz = 0;
+    if (!wasAirborne) {
+      defender.vy = 0;
+    }
     return;
   }
 
   if (blocked) {
-    // Guard absorbs hitstun and knockdown
+    // Guard absorbs hitstun and knockdown; does not count toward comboHits
     return;
   }
 
-  if (hit.knockdown || defender.y > 0) {
+  const nextComboHits = defender.action === 'hurt' ? defender.comboHits + 1 : 1;
+  const forceKnockdown = nextComboHits >= 3;
+
+  if (hit.knockdown || forceKnockdown || defender.y > 0) {
     enterAction(defender, 'fall');
     defender.vy = FALL_VY;
     defender.vx = hit.attackerFacing * FALL_VX;
@@ -403,14 +413,48 @@ function applyHit(defender: FighterState, hit: HitEvent): void {
   } else {
     enterAction(defender, 'hurt');
     defender.hurtDuration = hit.hitstun;
+    defender.comboHits = nextComboHits;
     defender.vx = 0;
     defender.vz = 0;
   }
 }
 
+function settleAirborneFighter(f: FighterState): FighterState {
+  if (f.y <= 0) {
+    return f;
+  }
+  const next: FighterState = { ...f };
+  next.x = clamp(next.x + next.vx, STAGE_MIN_X, STAGE_MAX_X);
+  next.z = clamp(next.z + next.vz, STAGE_MIN_Z, STAGE_MAX_Z);
+  next.y += next.vy;
+  next.vy -= GRAVITY;
+  if (next.y <= 0) {
+    next.y = 0;
+    next.vy = 0;
+    next.vx = 0;
+    next.vz = 0;
+    if (next.action === 'fall') {
+      enterAction(next, 'down');
+    } else if (next.action !== 'ko') {
+      enterAction(next, 'idle');
+    }
+  }
+  return next;
+}
+
 export function step(state: MatchState, inputs: readonly [Input, Input]): MatchState {
   if (state.winner !== null) {
-    return state;
+    if (state.fighters[0].y <= 0 && state.fighters[1].y <= 0) {
+      return state;
+    }
+    return {
+      ...state,
+      tick: state.tick + 1,
+      fighters: [
+        settleAirborneFighter(state.fighters[0]),
+        settleAirborneFighter(state.fighters[1]),
+      ],
+    };
   }
 
   const nextTick = state.tick + 1;
@@ -424,13 +468,17 @@ export function step(state: MatchState, inputs: readonly [Input, Input]): MatchS
   const hitOnB = checkHit(fA, fB);
   const hitOnA = checkHit(fB, fA);
 
-  // Phase 3: apply hit results symmetrically
+  // Phase 3: mark hasHit on both attackers first, then apply hits symmetrically
   if (hitOnB !== null) {
     fA.hasHit = true;
-    applyHit(fB, hitOnB);
   }
   if (hitOnA !== null) {
     fB.hasHit = true;
+  }
+  if (hitOnB !== null) {
+    applyHit(fB, hitOnB);
+  }
+  if (hitOnA !== null) {
     applyHit(fA, hitOnA);
   }
 
