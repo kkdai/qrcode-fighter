@@ -1,0 +1,249 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { Firestore } from '@google-cloud/firestore';
+import { describe, expect, it } from 'vitest';
+import { qrHash } from '../gen/generate.ts';
+import { cpuInput, createMatch, MAX_TICKS, step } from '../sim/index.ts';
+import type { Input } from '../sim/index.ts';
+import { ServerFighterSource } from '../client/serverFighterSource.ts';
+import type { StorageLike } from '../client/fighterSource.ts';
+import { createRequestHandler, deriveIpSalt, extractClientIp } from './app.ts';
+import { FirestoreStore } from './firestoreStore.ts';
+import { MemoryStore } from './memoryStore.ts';
+import { defineStoreContractTests } from './storeContract.ts';
+
+const SERVER_ENTRY = fileURLToPath(new URL('./index.ts', import.meta.url));
+
+class MemoryStorage implements StorageLike {
+  private readonly map = new Map<string, string>();
+  getItem(k: string): string | null {
+    return this.map.get(k) ?? null;
+  }
+  setItem(k: string, v: string): void {
+    this.map.set(k, v);
+  }
+}
+
+// 1. Run shared store contract tests against MemoryStore
+defineStoreContractTests('MemoryStore', () => new MemoryStore(), true);
+
+// 2. Run identical store contract tests against FirestoreStore when FIRESTORE_EMULATOR_HOST is set
+defineStoreContractTests(
+  'FirestoreStore (emulator)',
+  () => new FirestoreStore(new Firestore({ projectId: 'qrf-test-emulator' })),
+  Boolean(process.env.FIRESTORE_EMULATOR_HOST),
+);
+
+// 3. Full HTTP API + ServerFighterSource integration tests (in-process fetch adapter, zero socket deps)
+describe('M4 HTTP API & replay settlement', () => {
+  const store = new MemoryStore();
+  let currentTime = Date.UTC(2026, 6, 1, 4, 0, 0);
+  const dispatch = createRequestHandler({
+    store,
+    genSecret: 'm4-test-server-secret',
+    ipSalt: 'm4-test-salt',
+    now: () => currentTime,
+    silentLog: true,
+  });
+
+  function makeFetch(clientIp = '10.0.0.1'): typeof fetch {
+    return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      const headers: Record<string, string | undefined> = {};
+      if (init?.headers) {
+        const h = new Headers(init.headers);
+        h.forEach((v, k) => {
+          headers[k.toLowerCase()] = v;
+        });
+      }
+      const ip = headers['x-forwarded-for'] ?? clientIp;
+      const rawBody =
+        typeof init?.body === 'string' ? Buffer.from(init.body, 'utf8') : Buffer.alloc(0);
+
+      const res = await dispatch({ method, url, headers, rawBody, ip });
+      return new Response(new Uint8Array(res.body), {
+        status: res.status,
+        headers: res.headers,
+      });
+    }) as typeof fetch;
+  }
+
+  async function signupPlayer(ip = '10.0.0.1'): Promise<{ playerId: string; token: string }> {
+    const res = await makeFetch(ip)('/api/players', { method: 'POST' });
+    expect(res.status).toBe(201);
+    return (await res.json()) as { playerId: string; token: string };
+  }
+
+  it('rejects unauthenticated requests and invalid qrHash with clean {error: code} JSON', async () => {
+    const f = makeFetch('10.0.0.10');
+    const noAuth = await f('/api/me');
+    expect(noAuth.status).toBe(401);
+    expect(await noAuth.json()).toEqual({ error: 'unauthorized' });
+
+    const { token } = await signupPlayer('10.0.0.10');
+    const badScan = await f('/api/scans', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ qrHash: 'NOT-HEX' }),
+    });
+    expect(badScan.status).toBe(400);
+    expect(await badScan.json()).toEqual({ error: 'invalid_qr_hash' });
+  });
+
+  it('handles 20 concurrent scans of the same QR via API (1 charge, 1 fighter)', async () => {
+    const f = makeFetch('10.0.0.20');
+    const { token } = await signupPlayer('10.0.0.20');
+    const hash = qrHash('http-same-qr');
+
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        f('/api/scans', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ qrHash: hash }),
+        }).then((r) => r.json() as Promise<{ charged: boolean; balance: number }>),
+      ),
+    );
+
+    expect(responses.filter((r) => r.charged)).toHaveLength(1);
+
+    const meRes = await f('/api/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const me = (await meRes.json()) as { balance: number; fighters: unknown[] };
+    expect(me.balance).toBe(4);
+    expect(me.fighters).toHaveLength(1);
+  });
+
+  it('never allows negative balance on 10 concurrent scans of different QRs via API', async () => {
+    const f = makeFetch('10.0.0.21');
+    const { token } = await signupPlayer('10.0.0.21');
+
+    const statuses = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        f('/api/scans', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ qrHash: qrHash(`http-diff-${i}`) }),
+        }).then((r) => r.status),
+      ),
+    );
+
+    expect(statuses.filter((s) => s === 200)).toHaveLength(5);
+    expect(statuses.filter((s) => s === 402)).toHaveLength(5);
+
+    const meRes = await f('/api/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const me = (await meRes.json()) as { balance: number; fighters: unknown[] };
+    expect(me.balance).toBe(0);
+    expect(me.fighters).toHaveLength(5);
+  });
+
+  it('rejects forged/unfinished/foreign/expired match settlements and settles valid replay once via ServerFighterSource', async () => {
+    const clientA = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.0.0.30'));
+    const clientB = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.0.0.31'));
+
+    const scanA = await clientA.scan(qrHash('replay-fighter-A'));
+    expect(scanA.charged).toBe(true);
+    expect(clientA.getBalance()).toBe(4);
+
+    await clientB.list();
+
+    const started = await clientA.startCpuMatch(scanA.fighter.id, 'free');
+
+    // 1) Forged short/unfinished inputs -> rejected (400 match_not_finished), no XP
+    await expect(clientA.submitCpuMatchResult(started.matchId, [0, 0, 0])).rejects.toMatchObject({
+      code: 'match_not_finished',
+      status: 400,
+    });
+
+    // 2) Another player trying to settle player A's matchId -> 404 match_not_found
+    await expect(clientB.submitCpuMatchResult(started.matchId, [0, 0, 0])).rejects.toMatchObject({
+      code: 'match_not_found',
+      status: 404,
+    });
+
+    // 3) Real complete match replay -> settles & awards XP
+    let state = createMatch({ fighters: started.fighters, seed: started.seed });
+    const inputs: Input[] = [];
+    while (state.winner === null && state.tick < MAX_TICKS) {
+      const inA = cpuInput(state, 0);
+      const inB = cpuInput(state, 1);
+      inputs.push(inA);
+      state = step(state, [inA, inB]);
+    }
+    expect(state.winner).not.toBeNull();
+
+    const settled1 = await clientA.submitCpuMatchResult(started.matchId, inputs);
+    const expectedOutcome =
+      state.winner === 0 ? 'win' : state.winner === 1 ? 'loss' : 'draw';
+    expect(settled1.outcome).toBe(expectedOutcome);
+    expect(settled1.gainedXp).toBe(expectedOutcome === 'win' ? 100 : 40);
+
+    // 4) Resend same matchId -> returns identical result, NO extra XP
+    const settled2 = await clientA.submitCpuMatchResult(started.matchId, inputs);
+    expect(settled2).toEqual(settled1);
+
+    const listA = await clientA.list();
+    expect(listA[0]!.level).toBe(settled1.fighter.level);
+    expect(listA[0]!.xp).toBe(settled1.fighter.xp);
+
+    // 5) Expired match (> 10 minutes) -> 410 match_expired
+    const started2 = await clientA.startCpuMatch(scanA.fighter.id, 'fair');
+    currentTime += 11 * 60 * 1000;
+    await expect(clientA.submitCpuMatchResult(started2.matchId, [0])).rejects.toMatchObject({
+      code: 'match_expired',
+      status: 410,
+    });
+  });
+
+  it('uses last X-Forwarded-For IP so spoofed prefixes cannot bypass 5/day signup limit and derives IP_SALT from GEN_SECRET', async () => {
+    expect(extractClientIp('1.2.3.4, 203.0.113.55', '127.0.0.1')).toBe('203.0.113.55');
+    expect(extractClientIp(undefined, '127.0.0.1')).toBe('127.0.0.1');
+
+    // deriveIpSalt uses HMAC(GEN_SECRET) when IP_SALT is unset (never a hardcoded constant)
+    const saltA = deriveIpSalt('secret-A');
+    const saltB = deriveIpSalt('secret-B');
+    expect(saltA).toMatch(/^[0-9a-f]{64}$/);
+    expect(saltA).not.toBe(saltB);
+    expect(deriveIpSalt('secret-A', 'custom-salt')).toBe('custom-salt');
+
+    // 5 signups with different spoofed X-Forwarded-For prefixes but same real tail IP
+    const realIp = '203.0.113.99';
+    for (let i = 0; i < 5; i += 1) {
+      const res = await makeFetch('127.0.0.1')('/api/players', {
+        method: 'POST',
+        headers: { 'X-Forwarded-For': `198.51.100.${i + 1}, ${realIp}` },
+      });
+      expect(res.status).toBe(201);
+    }
+
+    // 6th signup with yet another spoofed prefix -> MUST be rate-limited (429)!
+    const blocked = await makeFetch('127.0.0.1')('/api/players', {
+      method: 'POST',
+      headers: { 'X-Forwarded-For': `192.0.2.77, ${realIp}` },
+    });
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toEqual({ error: 'signup_rate_limited' });
+  });
+
+  it('refuses to start in production mode when GEN_SECRET is unset', () => {
+    const res = spawnSync(process.execPath, [SERVER_ENTRY], {
+      encoding: 'utf8',
+      env: { ...process.env, NODE_ENV: 'production', GEN_SECRET: '' },
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('GEN_SECRET');
+  });
+});

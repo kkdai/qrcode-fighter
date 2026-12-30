@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "server": "node src/server/index.ts",
+    "start": "npm run build && node src/server/index.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "gen": "node src/gen/cli.ts",
@@ -16,6 +18,7 @@
     "check:sprites": "node tools/spritegen/check.ts"
   },
   "dependencies": {
+    "@google-cloud/firestore": "^7.11.0",
     "@noble/hashes": "^1.7.1",
     "jsqr": "^1.4.0"
   },

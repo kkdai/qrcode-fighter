@@ -12,42 +12,50 @@
 npm install
 ```
 
-## 常用指令
-
-### 啟動應用程式與招式檢視器（Vite 開發伺服器）
+## 本機一鍵啟動（M4 伺服器 + 前端）
 
 ```bash
-npm run dev
+npm start
 ```
 
-- 主程式：`/`（支援相機 / 上傳圖片掃描 QRCode、收藏與養成、對 CPU 升級與本機雙人、自由 / 公平模式、手機觸控方向鍵與攻/跳/防；開發模式另提供文字輸入模擬掃碼）
-- 招式檢視器：`/viewer.html`（選角色與配色，逐一播放全部 18 組動作）
+此指令會先執行 `vite build` 建置前端 `dist/`，再啟動 Node 伺服器（預設 `http://localhost:8080`，記憶體儲存層，使用開發金鑰）。
 
-### 產生與檢查角色 Sprite
+### 開發模式（熱更新）
+
+開啟兩個終端：
+```bash
+npm run server   # 後端 API（預設 :8080）
+npm run dev      # Vite 開發伺服器（自動 proxy /api 到 :8080）
+```
+
+> 若無後端僅想在開發模式下測試本機 localStorage，可於 `vite dev` 開啟 `/?local=1`。正式建置（`dist/`）不含開發金鑰。
+
+### 環境變數（伺服器）
+
+- `PORT`：監聽埠（預設 `8080`）
+- `NODE_ENV`：`production` 時強制要求設定 `GEN_SECRET`，未設會拒絕啟動
+- `GEN_SECRET`：角色生成 HMAC 金鑰（正式環境由 Secret Manager 注入）
+- `IP_SALT`：IP 雜湊鹽值（防註冊濫用）
+- `STORE_BACKEND`：`memory` 或 `firestore`（設定 `FIRESTORE_EMULATOR_HOST` 或 `NODE_ENV=production` 時預設使用 `firestore`）
+
+### Docker 建置
 
 ```bash
-npm run sprites
-npm run check:sprites
+docker build -t qrcode-fighter .
+docker run -p 8080:8080 -e GEN_SECRET="your-secret" -e STORE_BACKEND=memory qrcode-fighter
 ```
 
-### 建置前端（含 `index.html` 與 `viewer.html`）
+## 測試、檢查與其他指令
 
 ```bash
-npm run build
+npm test                  # 執行全部單元與整合測試（含 M4 API 與 Store 合約測試）
+npm run typecheck         # TypeScript 型別檢查
+npm run sprites           # 重新產生角色與特效 sprite
+npm run check:sprites     # 檢查 sprite 缺圖、透明格、裁切與差異度
+npm run build             # 建置 dist/（含 index.html 與 viewer.html）
+GEN_SECRET="s" npm run gen -- "任意文字" --level 15  # M0 CLI
 ```
 
-### 執行測試與型別檢查
+### Firestore Emulator 測試
 
-```bash
-npm test
-npm run typecheck
-```
-
-### 生成格鬥家 CLI（M0）
-
-```bash
-GEN_SECRET="your-secret" npm run gen -- "任意文字"
-GEN_SECRET="your-secret" npm run gen -- "任意文字" --level 15
-```
-
-若未設定 `GEN_SECRET`，會使用預設開發金鑰 `dev-only-secret` 並在 stderr 印出警告。
+設定 `FIRESTORE_EMULATOR_HOST`（例如 `127.0.0.1:8088`）後執行 `npm test`，會自動以 FirestoreStore 跑同一套儲存層合約測試；未設定時該組測試自動略過。

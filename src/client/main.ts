@@ -8,11 +8,7 @@ import {
   getSpecial,
   step,
 } from '../sim/index.ts';
-import type { MatchState } from '../sim/index.ts';
-import {
-  LocalFighterSource,
-  generateRandomCpuFighter,
-} from './fighterSource.ts';
+import type { Input, MatchState } from '../sim/index.ts';
 import type { BattleOutcome, FighterSource } from './fighterSource.ts';
 import { KeyboardInput } from './input.ts';
 import type { GameMode } from './input.ts';
@@ -23,6 +19,7 @@ import {
   decodeQrFromImageFile,
   hashQrPayload,
 } from './scanner.ts';
+import { ServerFighterSource } from './serverFighterSource.ts';
 import { loadCharacterSprite, loadEffects } from './sprites.ts';
 import { TouchInput } from './touch.ts';
 
@@ -56,10 +53,28 @@ function drawFighterThumb(canvas: HTMLCanvasElement, fighter: OwnedFighter, scal
   });
 }
 
-function main(): void {
-  const source: FighterSource = new LocalFighterSource();
+async function createFighterSource(): Promise<{
+  source: FighterSource;
+  serverSource: ServerFighterSource | null;
+}> {
+  // Dev-only local mode (?local=1); tree-shaken completely in production builds so no dev secret is bundled
+  if (import.meta.env.DEV && new URLSearchParams(window.location.search).get('local') === '1') {
+    const { LocalFighterSource } = await import('./fighterSource.ts');
+    return { source: new LocalFighterSource(), serverSource: null };
+  }
+  const serverSource = new ServerFighterSource();
+  return { source: serverSource, serverSource };
+}
+
+async function main(): Promise<void> {
+  const { source, serverSource } = await createFighterSource();
 
   // Navigation & Views
+  const balanceBadge = document.getElementById('balance-badge') as HTMLElement;
+  const networkBanner = document.getElementById('network-banner') as HTMLElement;
+  const networkBannerMsg = document.getElementById('network-banner-msg') as HTMLElement;
+  const btnRetrySync = document.getElementById('btn-retry-sync') as HTMLButtonElement;
+
   const navBtns: Record<ViewId, HTMLButtonElement> = {
     home: document.getElementById('nav-home') as HTMLButtonElement,
     scan: document.getElementById('nav-scan') as HTMLButtonElement,
@@ -120,7 +135,6 @@ function main(): void {
   const btnRematch = document.getElementById('btn-rematch') as HTMLButtonElement;
   const btnBackHome = document.getElementById('btn-back-home') as HTMLButtonElement;
 
-  // Dev-only text input (hidden in production builds)
   if (import.meta.env.DEV) {
     devTextBox.style.display = 'flex';
   }
@@ -137,8 +151,11 @@ function main(): void {
   let matchState: MatchState | null = null;
   let activeMode: GameMode = 'cpu';
   let activeP1Id: string | null = null;
+  let activeServerMatchId: string | null = null;
+  let recordedInputs: Input[] = [];
   let settledThisMatch = false;
   let matchSeed = 1;
+  let lastFailedAction: (() => Promise<void>) | null = null;
 
   const assets: RenderAssets = {
     sheets: [null, null],
@@ -147,6 +164,24 @@ function main(): void {
   void loadEffects().then((fx) => {
     assets.effects = fx;
   });
+
+  function updateBalanceBadge(): void {
+    const bal = serverSource?.getBalance();
+    balanceBadge.textContent =
+      bal !== null && bal !== undefined ? `剩餘掃描次數：${bal}` : '本機開發模式';
+  }
+
+  function showNetworkError(msg: string, retry?: () => Promise<void>): void {
+    networkBannerMsg.textContent = msg;
+    networkBanner.style.display = 'flex';
+    lastFailedAction = retry ?? null;
+    btnRetrySync.style.display = retry ? 'inline-block' : 'none';
+  }
+
+  function clearNetworkError(): void {
+    networkBanner.style.display = 'none';
+    lastFailedAction = null;
+  }
 
   function setScanStatus(msg: string, kind: 'normal' | 'ok' | 'error' = 'normal'): void {
     scanStatus.textContent = msg;
@@ -286,36 +321,48 @@ function main(): void {
       pickP2.value = collection[1]!.id;
     }
 
-    const enough = mode === 'cpu' ? collection.length >= 1 : collection.length >= 1;
+    const enough = collection.length >= 1;
     btnStartMatch.disabled = !enough;
     battleSetupMsg.textContent = enough ? '' : '請先至「掃描 QR」取得至少一名格鬥家才能開始對戰。';
   }
 
   async function refreshCollection(): Promise<void> {
-    collection = await source.list();
-    renderCollection();
-    syncBattlePickers();
+    try {
+      collection = await source.list();
+      clearNetworkError();
+      updateBalanceBadge();
+      renderCollection();
+      syncBattlePickers();
+    } catch (err) {
+      showNetworkError(
+        `連線失敗：${err instanceof Error ? err.message : String(err)}`,
+        refreshCollection,
+      );
+    }
   }
 
   async function handleScannedHash(hash: string): Promise<void> {
     try {
       const { fighter, isNew } = await source.scan(hash);
       selectedId = fighter.id;
+      clearNetworkError();
       await refreshCollection();
       const ch = CHARACTERS[fighter.characterId];
       setScanStatus(
         isNew
           ? `獲得新格鬥家：${ch.name}（色#${fighter.paletteId}）！`
-          : `此 QRCode 已擁有：${ch.name} Lv.${fighter.level}（回傳同一名角色）。`,
+          : `此 QRCode 已記錄：${ch.name} Lv.${fighter.level}（未重複扣次）。`,
         'ok',
       );
       switchView('home');
     } catch (err) {
-      setScanStatus(err instanceof Error ? err.message : String(err), 'error');
+      const msg = err instanceof Error ? err.message : String(err);
+      setScanStatus(msg, 'error');
+      showNetworkError(msg, () => handleScannedHash(hash));
     }
   }
 
-  function startBattle(): void {
+  async function startBattle(): Promise<void> {
     const mode = (modeSelect.value === 'pvp' ? 'pvp' : 'cpu') as GameMode;
     const rule = (ruleSelect.value === 'fair' ? 'fair' : 'free') as LevelRule;
     const p1 = collection.find((f) => f.id === pickP1.value);
@@ -326,28 +373,47 @@ function main(): void {
 
     activeMode = mode;
     activeP1Id = p1.id;
+    activeServerMatchId = null;
+    recordedInputs = [];
     settledThisMatch = false;
     settlementPanel.classList.remove('visible');
-    arenaWrap.style.display = 'flex';
+    battleSetupMsg.textContent = '';
     keyboard.clear();
     touch.clear();
 
-    const p1Level = rule === 'fair' ? 15 : p1.level;
-    let p2Fighter = generateRandomCpuFighter(matchSeed * 997 + Date.now());
-    let p2Level = p1Level;
+    let p1Config = { fighter: p1, level: rule === 'fair' ? 15 : p1.level };
+    let p2Config = { fighter: p1, level: rule === 'fair' ? 15 : p1.level };
+    let seed = matchSeed;
 
     if (mode === 'pvp') {
       const p2 = collection.find((f) => f.id === pickP2.value) ?? p1;
-      p2Fighter = p2;
-      p2Level = rule === 'fair' ? 15 : p2.level;
+      p2Config = { fighter: p2, level: rule === 'fair' ? 15 : p2.level };
+    } else if (serverSource) {
+      try {
+        const started = await serverSource.startCpuMatch(p1.id, rule);
+        clearNetworkError();
+        activeServerMatchId = started.matchId;
+        seed = started.seed;
+        p1Config = { fighter: started.fighters[0].fighter as OwnedFighter, level: started.fighters[0].level };
+        p2Config = { fighter: started.fighters[1].fighter as OwnedFighter, level: started.fighters[1].level };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        battleSetupMsg.textContent = msg;
+        showNetworkError(msg, startBattle);
+        return;
+      }
+    } else if (import.meta.env.DEV) {
+      const { generateRandomCpuFighter } = await import('./fighterSource.ts');
+      p2Config = {
+        fighter: generateRandomCpuFighter(matchSeed * 997 + Date.now()) as OwnedFighter,
+        level: p1Config.level,
+      };
     }
 
+    arenaWrap.style.display = 'flex';
     matchState = createMatch({
-      fighters: [
-        { fighter: p1, level: p1Level },
-        { fighter: p2Fighter, level: p2Level },
-      ],
-      seed: matchSeed,
+      fighters: [p1Config, p2Config],
+      seed,
     });
     matchSeed += 1;
 
@@ -357,10 +423,10 @@ function main(): void {
         : '1P：WASD + F/G/H ｜ 2P：方向鍵 + J/K/L ｜ 特技：防+前/上/下+攻';
 
     assets.sheets = [null, null];
-    void loadCharacterSprite(p1.characterId, p1.paletteId).then((s) => {
+    void loadCharacterSprite(p1Config.fighter.characterId, p1Config.fighter.paletteId).then((s) => {
       assets.sheets[0] = s;
     });
-    void loadCharacterSprite(p2Fighter.characterId, p2Fighter.paletteId).then((s) => {
+    void loadCharacterSprite(p2Config.fighter.characterId, p2Config.fighter.paletteId).then((s) => {
       assets.sheets[1] = s;
     });
   }
@@ -381,28 +447,43 @@ function main(): void {
       state.winner === 0 ? 'win' : state.winner === 1 ? 'loss' : 'draw';
     const outcomeLabel = outcome === 'win' ? '勝利' : outcome === 'loss' ? '敗北' : '平手';
 
-    try {
-      const res = await source.recordBattleResult(activeP1Id, outcome);
-      await refreshCollection();
-      settlementTitle.textContent = `${outcomeLabel}！獲得 +${res.gainedXp} EXP`;
-      if (res.newLevel > res.oldLevel) {
-        settlementDetail.textContent =
-          `升級！Lv.${res.oldLevel} → Lv.${res.newLevel} ｜ ` +
-          `HP ${res.oldStats.hp}→${res.newStats.hp}、` +
-          `ATK ${res.oldStats.atk}→${res.newStats.atk}、` +
-          `DEF ${res.oldStats.def}→${res.newStats.def}`;
-      } else if (res.newLevel >= MAX_LEVEL) {
-        settlementDetail.textContent = `已達最高等級 Lv.${MAX_LEVEL}。`;
-      } else {
-        settlementDetail.textContent = `目前 Lv.${res.newLevel}（EXP ${res.fighter.xp} / ${xpToNext(res.newLevel)}）`;
+    const submitSettlement = async (): Promise<void> => {
+      try {
+        const res =
+          serverSource && activeServerMatchId
+            ? await serverSource.submitCpuMatchResult(activeServerMatchId, recordedInputs)
+            : await source.recordBattleResult(activeP1Id!, outcome);
+
+        clearNetworkError();
+        await refreshCollection();
+        settlementTitle.textContent = `${outcomeLabel}！獲得 +${res.gainedXp} EXP`;
+        if (res.newLevel > res.oldLevel) {
+          settlementDetail.textContent =
+            `升級！Lv.${res.oldLevel} → Lv.${res.newLevel} ｜ ` +
+            `HP ${res.oldStats.hp}→${res.newStats.hp}、` +
+            `ATK ${res.oldStats.atk}→${res.newStats.atk}、` +
+            `DEF ${res.oldStats.def}→${res.newStats.def}`;
+        } else if (res.newLevel >= MAX_LEVEL) {
+          settlementDetail.textContent = `已達最高等級 Lv.${MAX_LEVEL}。`;
+        } else {
+          settlementDetail.textContent = `目前 Lv.${res.newLevel}（EXP ${res.fighter.xp} / ${xpToNext(res.newLevel)}）`;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        settlementTitle.textContent = outcomeLabel;
+        settlementDetail.textContent = `經驗結算失敗：${msg}`;
+        showNetworkError(`結算連線失敗：${msg}`, submitSettlement);
       }
-    } catch (err) {
-      settlementTitle.textContent = `${outcomeLabel}`;
-      settlementDetail.textContent = `經驗結算失敗：${err instanceof Error ? err.message : String(err)}`;
-    }
+    };
+
+    await submitSettlement();
   }
 
   // Wire events
+  btnRetrySync.addEventListener('click', () => {
+    if (lastFailedAction) void lastFailedAction();
+  });
+
   navBtns.home.addEventListener('click', () => switchView('home'));
   navBtns.scan.addEventListener('click', () => switchView('scan'));
   navBtns.battle.addEventListener('click', () => switchView('battle'));
@@ -416,9 +497,13 @@ function main(): void {
 
   detailDeleteBtn.addEventListener('click', async () => {
     if (!selectedId) return;
-    await source.remove(selectedId);
-    selectedId = null;
-    await refreshCollection();
+    try {
+      await source.remove(selectedId);
+      selectedId = null;
+      await refreshCollection();
+    } catch (err) {
+      showNetworkError(err instanceof Error ? err.message : String(err));
+    }
   });
 
   btnStartCam.addEventListener('click', async () => {
@@ -473,18 +558,16 @@ function main(): void {
   });
 
   modeSelect.addEventListener('change', () => syncBattlePickers());
-  btnStartMatch.addEventListener('click', () => startBattle());
-  btnRematch.addEventListener('click', () => startBattle());
+  btnStartMatch.addEventListener('click', () => void startBattle());
+  btnRematch.addEventListener('click', () => void startBattle());
   btnBackHome.addEventListener('click', () => {
     matchState = null;
     arenaWrap.style.display = 'none';
     switchView('home');
   });
 
-  // Initial load
-  void refreshCollection();
+  await refreshCollection();
 
-  // Fixed-timestep battle loop
   let lastTime = performance.now();
   let accumulator = 0;
 
@@ -498,6 +581,9 @@ function main(): void {
         if (matchState.winner === null) {
           const [kbA, kbB] = keyboard.readPlayerInputs(activeMode);
           const inA = kbA | touch.readInput();
+          if (activeMode === 'cpu') {
+            recordedInputs.push(inA);
+          }
           const inB = activeMode === 'cpu' ? cpuInput(matchState, 1) : kbB;
           matchState = step(matchState, [inA, inB]);
           if (matchState.winner !== null) {
@@ -520,4 +606,4 @@ function main(): void {
   requestAnimationFrame(loop);
 }
 
-main();
+void main();

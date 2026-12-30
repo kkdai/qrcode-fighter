@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.git/
+.audit/
+.env
+docs/
+tools/
+*.log
+*.test.ts
