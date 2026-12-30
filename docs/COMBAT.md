@@ -1,0 +1,45 @@
+# 戰鬥規格（M1）
+
+## 模擬
+- `src/sim` 是純函式：`createMatch(config) -> MatchState`、`step(state, [inputA, inputB]) -> MatchState`、`hashState(state) -> string`。不 import DOM、node:*、Date、Math.random；只能從 `src/gen` import 型別與成長純函式（不可把 node:crypto 帶進瀏覽器 bundle）。
+- 60 tick/秒。座標為整數，1px = 100 單位。x∈[0,80000]，z∈[0,20000]，y≥0（高度）。
+- MatchState 可 JSON 序列化；需要亂數時用 state 內的整數 PRNG。
+- Input 是按鍵「按住」狀態的位元欄：left,right,up,down,attack,jump,defend。邊緣偵測（剛按下、雙擊）由 sim 用前一 tick 輸入判斷。
+
+## 角色狀態機
+用資料表定義每個動作（總 tick、有效 tick 區間、攻擊框、power、效果、可接續的動作），不要散落的布林旗標。
+
+| 動作 | 觸發 | tick（起手/有效/收招） | power | 效果 |
+|---|---|---|---|---|
+| idle / walk | 無 / 方向 | — | — | 走速 x 300、z 200 單位/tick |
+| run | 左右雙擊（12 tick 內） | — | — | x 600；反方向停止 |
+| jab1, jab2 | 攻（收招中再按接下一段） | 4/3/8 | 40 | 硬直 18 |
+| jab3 | jab2 接攻 | 8/4/18 | 70 | 擊倒 |
+| runAttack | 跑中攻 | 6/6/20 | 90 | 擊倒 |
+| jump | 跳 | 依重力 | — | 初速 y 900，重力 45/tick² |
+| airAttack | 空中攻 | 4/落地前/落地收招 8 | 70 | 擊倒，每次跳躍一次 |
+| defend | 按住防（地面） | 起手 3 | — | 只擋正面，傷害取 1/5，不倒地 |
+| hurt | 受擊 | 硬直 | — | 不能行動 |
+| fall → down → getup | 擊倒 | down 45，getup 20 | — | 倒地與起身期間無敵 |
+| ko | HP 0 | — | — | 結束 |
+
+- 命中：水平距離在攻擊框內（前方 7000，跳攻 8000）且 |Δz| ≤ 1500 且高度重疊（身高 8000）。同一次出招對同一目標只命中一次。雙方同 tick 互中則都受傷（結果與 A/B 順序無關）。
+- 傷害 `max(1, floor(power*atk/def))`；防禦時 `max(1, floor(傷害/5))`。
+- 回合 90 秒（5400 tick）。時間到比 `hp/maxHp`（用交叉相乘，不用浮點），相同為平手。雙方同 tick 歸零為平手。
+- 特技（M2）之後以同一張動作表擴充，`defend+方向+attack` 的輸入序列解析先留介面。
+
+## CPU
+`src/sim/ai.ts`：`cpuInput(state, side) -> Input`，只讀 state 與 state 內的 PRNG，結果可重現。要會接近、對齊縱深、攻擊、偶爾防禦；不需要很強。
+
+## 客戶端（色塊版）
+- Vite + Canvas。`npm run dev`、`npm run build`。
+- 色塊角色（依配色上色、顯示面向與目前動作名稱）、影子、HP 條、倒數、勝負與重新開始。
+- 模式：對 CPU、本機雙人。1P：方向鍵移動，J 攻、K 跳、L 防。雙人時 1P 改用 WASD + F/G/H，2P 用方向鍵 + J/K/L。
+- 固定步長迴圈（累加器），畫面更新率不影響模擬速度。失焦時清除按住的鍵。
+- M1 用兩組寫死的 Fighter 與可選等級；M3 才接掃碼。
+
+## 驗收
+- 同一組輸入序列重播兩次，最終 hash 相同；有一筆寫死的 golden hash。
+- A/B 交換並鏡射輸入，結果鏡射一致。
+- CPU 對 CPU 跑 100 場都在時限內結束。
+- 瀏覽器實際打完一場並可重新開始。
