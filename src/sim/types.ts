@@ -1,4 +1,5 @@
-import type { CharacterId, Fighter, PaletteId } from '../gen/types.ts';
+import type { CharacterId, Fighter, MoveSlot, MoveTriple, PaletteId } from '../gen/types.ts';
+import type { SpecialEffect } from './specials.ts';
 
 export const TICKS_PER_SECOND = 60;
 export const MATCH_SECONDS = 90;
@@ -12,6 +13,7 @@ export const STAGE_MAX_Z = 20000;
 
 export const CHAR_HEIGHT = 8000;
 export const Z_HIT_THRESHOLD = 1500;
+export const PROJECTILE_HIT_X = 2200;
 
 export const WALK_SPEED_X = 300;
 export const WALK_SPEED_Z = 200;
@@ -55,13 +57,15 @@ export type ActionId =
   | 'fall'
   | 'down'
   | 'getup'
-  | 'ko';
+  | 'ko'
+  | 'special'
+  | 'grabbed';
 
 export type SpecialCommand = 'forward' | 'up' | 'down' | null;
 
 export type ActionSpec = {
   readonly id: ActionId;
-  /** Fixed total ticks; null for open-ended / physics-driven actions */
+  /** Fixed total ticks; null for open-ended / physics-driven / special actions */
   readonly totalTicks: number | null;
   /** Inclusive [start, end] tick range when attack hitbox is active; null if not an attack */
   readonly activeRange: readonly [number, number] | null;
@@ -83,9 +87,42 @@ export type ActionSpec = {
   readonly lungeSpeedX?: number;
 };
 
+export type ProjectileState = {
+  owner: Side;
+  characterId: CharacterId;
+  slot: MoveSlot;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  facing: Facing;
+  life: number;
+  zHalf: number;
+  power: number;
+  atk: number;
+  effect: SpecialEffect;
+};
+
+export type TrapState = {
+  owner: Side;
+  characterId: CharacterId;
+  slot: MoveSlot;
+  x: number;
+  z: number;
+  facing: Facing;
+  armRemaining: number;
+  life: number;
+  rx: number;
+  rz: number;
+  power: number;
+  atk: number;
+  effect: SpecialEffect;
+};
+
 export type FighterState = {
   characterId: CharacterId;
   paletteId: PaletteId;
+  moves: MoveTriple;
   level: number;
   maxHp: number;
   hp: number;
@@ -107,6 +144,15 @@ export type FighterState = {
   prevInput: Input;
   lastTapDir: -1 | 0 | 1;
   lastTapTick: number;
+  // Special state (M2)
+  specialSlot: MoveSlot | null;
+  specialSegmentHit: number;
+  specialShotsFired: number;
+  grabHit: boolean;
+  cooldowns: [number, number, number];
+  healUses: [number, number, number];
+  shieldTicks: number;
+  shieldReduce: number;
 };
 
 export type MatchWinner = Side | 'draw' | null;
@@ -116,6 +162,8 @@ export type MatchState = {
   tick: number;
   rng: number;
   fighters: [FighterState, FighterState];
+  projectiles: ProjectileState[];
+  traps: TrapState[];
   winner: MatchWinner;
   endReason: EndReason;
 };

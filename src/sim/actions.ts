@@ -192,4 +192,26 @@ export const ACTIONS: Readonly<Record<ActionId, ActionSpec>> = {
     invincible: true,
     airborne: false,
   },
+  special: {
+    id: 'special',
+    totalTicks: null, // driven by SPECIALS[characterId][specialSlot]
+    activeRange: null,
+    hitboxRange: 0,
+    power: 0,
+    hitstun: 0,
+    knockdown: false,
+    invincible: false,
+    airborne: false,
+  },
+  grabbed: {
+    id: 'grabbed',
+    totalTicks: null, // held until grabber throws or is interrupted
+    activeRange: null,
+    hitboxRange: 0,
+    power: 0,
+    hitstun: 0,
+    knockdown: false,
+    invincible: true,
+    airborne: false,
+  },
 };

@@ -3,56 +3,66 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>QRCode Fighter — M1 戰鬥原型</title>
+    <title>QRCode Fighter — M2 全招式與角色美術</title>
     <style>
       * {
         box-sizing: border-box;
       }
       body {
         margin: 0;
+        padding: 12px;
         min-height: 100vh;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 12px;
+        gap: 10px;
         background: #141821;
         color: #e8edf5;
         font-family: system-ui, -apple-system, sans-serif;
       }
-      .toolbar {
+      .setup-panel {
         display: flex;
         flex-wrap: wrap;
+        gap: 10px;
         align-items: center;
-        gap: 12px;
-        padding: 8px 14px;
+        justify-content: center;
+        padding: 10px 14px;
         background: #1e2533;
         border: 1px solid #2e384d;
         border-radius: 8px;
-        font-size: 14px;
+        font-size: 13px;
+        max-width: 820px;
       }
-      .toolbar label {
-        display: inline-flex;
+      .fighter-pick {
+        display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 6px;
+        padding: 6px 10px;
+        background: #151b26;
+        border: 1px solid #2c364b;
+        border-radius: 6px;
       }
-      .toolbar select,
-      .toolbar input,
-      .toolbar button {
+      .setup-panel select,
+      .setup-panel input,
+      .setup-panel button,
+      .setup-panel a {
         background: #111620;
         color: #e8edf5;
         border: 1px solid #3c4863;
-        border-radius: 6px;
-        padding: 4px 10px;
-        font-size: 14px;
+        border-radius: 5px;
+        padding: 4px 8px;
+        font-size: 13px;
+        text-decoration: none;
       }
-      .toolbar button {
+      .setup-panel button {
         cursor: pointer;
         background: #2b6cb0;
         border-color: #3b82f6;
         font-weight: 600;
       }
-      .toolbar button:hover {
+      .setup-panel button:hover {
         background: #3182ce;
       }
       canvas {
@@ -70,7 +80,7 @@
     </style>
   </head>
   <body>
-    <div class="toolbar">
+    <div class="setup-panel">
       <label>
         模式
         <select id="mode-select">
@@ -78,15 +88,24 @@
           <option value="pvp">本機雙人</option>
         </select>
       </label>
-      <label>
-        1P 等級
-        <input id="level-a" type="number" min="1" max="30" value="15" style="width: 60px" />
-      </label>
-      <label>
-        2P 等級
-        <input id="level-b" type="number" min="1" max="30" value="15" style="width: 60px" />
-      </label>
-      <button id="restart-btn" type="button">重新開始</button>
+      <button id="restart-btn" type="button">開始 / 重新開始</button>
+      <a href="./viewer.html">招式檢視器 →</a>
+
+      <div class="fighter-pick">
+        <strong>1P</strong>
+        <select id="char-a"></select>
+        <select id="pal-a"></select>
+        <select id="moves-a"></select>
+        Lv.<input id="level-a" type="number" min="1" max="30" value="15" style="width: 52px" />
+      </div>
+
+      <div class="fighter-pick">
+        <strong>2P</strong>
+        <select id="char-b"></select>
+        <select id="pal-b"></select>
+        <select id="moves-b"></select>
+        Lv.<input id="level-b" type="number" min="1" max="30" value="15" style="width: 52px" />
+      </div>
     </div>
     <canvas id="arena" width="800" height="450"></canvas>
     <div id="controls-hint" class="controls-hint"></div>

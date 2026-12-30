@@ -7,9 +7,16 @@ import {
   STAGE_MAX_Z,
   TICKS_PER_SECOND,
   UNIT_PER_PX,
+  getSpecial,
 } from '../sim/index.ts';
 import type { FighterState, MatchState } from '../sim/index.ts';
 import { PALETTES } from './palettes.ts';
+import {
+  resolveFighterFrame,
+  resolveProjectileSpriteName,
+  resolveTrapSpriteName,
+} from './sprites.ts';
+import type { LoadedEffects, LoadedSpriteSheet } from './sprites.ts';
 
 const CANVAS_W = 800;
 const CANVAS_H = 450;
@@ -17,6 +24,11 @@ const STAGE_MARGIN_X = 48;
 const STAGE_DRAW_W = CANVAS_W - STAGE_MARGIN_X * 2;
 const FLOOR_TOP_Y = 230;
 const FLOOR_HEIGHT = STAGE_MAX_Z / UNIT_PER_PX; // 200px
+
+export type RenderAssets = {
+  sheets: [LoadedSpriteSheet | null, LoadedSpriteSheet | null];
+  effects: LoadedEffects | null;
+};
 
 function worldToScreen(x: number, y: number, z: number): { sx: number; sy: number; groundY: number } {
   const sx = STAGE_MARGIN_X + (x / STAGE_MAX_X) * STAGE_DRAW_W;
@@ -26,21 +38,18 @@ function worldToScreen(x: number, y: number, z: number): { sx: number; sy: numbe
 }
 
 function drawStage(ctx: CanvasRenderingContext2D): void {
-  // Sky / backdrop
   const skyGrad = ctx.createLinearGradient(0, 0, 0, FLOOR_TOP_Y);
   skyGrad.addColorStop(0, '#162033');
   skyGrad.addColorStop(1, '#263552');
   ctx.fillStyle = skyGrad;
   ctx.fillRect(0, 0, CANVAS_W, FLOOR_TOP_Y);
 
-  // Arena floor (z in [0, 20000])
   const floorGrad = ctx.createLinearGradient(0, FLOOR_TOP_Y, 0, FLOOR_TOP_Y + FLOOR_HEIGHT);
   floorGrad.addColorStop(0, '#363d4d');
   floorGrad.addColorStop(1, '#232833');
   ctx.fillStyle = floorGrad;
   ctx.fillRect(0, FLOOR_TOP_Y, CANVAS_W, CANVAS_H - FLOOR_TOP_Y);
 
-  // Depth guide lines
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
   ctx.lineWidth = 1;
   for (let z = 0; z <= FLOOR_HEIGHT; z += 50) {
@@ -50,14 +59,13 @@ function drawStage(ctx: CanvasRenderingContext2D): void {
     ctx.lineTo(CANVAS_W, gy);
     ctx.stroke();
   }
-  for (let x = 100; x < CANVAS_W; x += 100) {
+  for (let x = STAGE_MARGIN_X; x <= CANVAS_W - STAGE_MARGIN_X; x += 88) {
     ctx.beginPath();
     ctx.moveTo(x, FLOOR_TOP_Y);
     ctx.lineTo(x, FLOOR_TOP_Y + FLOOR_HEIGHT);
     ctx.stroke();
   }
 
-  // Horizon border
   ctx.strokeStyle = '#5a6b8c';
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -66,23 +74,77 @@ function drawStage(ctx: CanvasRenderingContext2D): void {
   ctx.stroke();
 }
 
+function drawTraps(ctx: CanvasRenderingContext2D, state: MatchState, effects: LoadedEffects | null): void {
+  for (const tr of state.traps) {
+    const { sx, groundY } = worldToScreen(tr.x, 0, tr.z);
+    ctx.save();
+    if (tr.armRemaining > 0) {
+      ctx.globalAlpha = 0.45;
+    }
+    if (effects) {
+      const name = resolveTrapSpriteName(tr.characterId);
+      const rect = effects.meta.items[name];
+      if (rect) {
+        ctx.drawImage(
+          effects.image,
+          rect.x,
+          rect.y,
+          rect.w,
+          rect.h,
+          sx - 20,
+          groundY - 26,
+          40,
+          40,
+        );
+      }
+    } else {
+      ctx.fillStyle = tr.armRemaining > 0 ? '#94a3b8' : '#f97316';
+      ctx.beginPath();
+      ctx.ellipse(sx, groundY, 20, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawProjectiles(ctx: CanvasRenderingContext2D, state: MatchState, effects: LoadedEffects | null): void {
+  for (const p of state.projectiles) {
+    const { sx, sy } = worldToScreen(p.x, p.y, p.z);
+    ctx.save();
+    ctx.translate(sx, sy);
+    if (p.facing === -1) ctx.scale(-1, 1);
+    if (effects) {
+      const name = resolveProjectileSpriteName(p.characterId, p.slot);
+      const rect = effects.meta.items[name];
+      if (rect) {
+        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, -18, -18, 36, 36);
+      }
+    } else {
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
 function drawFighter(
   ctx: CanvasRenderingContext2D,
   f: FighterState,
   label: string,
   labelOffsetY: number,
+  sheet: LoadedSpriteSheet | null,
 ): void {
-  const palette = PALETTES[f.paletteId];
   const { sx, sy, groundY } = worldToScreen(f.x, f.y, f.z);
-  const bodyH = CHAR_HEIGHT / UNIT_PER_PX; // 80px
-  const bodyW = 36;
+  const bodyH = CHAR_HEIGHT / UNIT_PER_PX;
   const spec = ACTIONS[f.action];
 
   // Ground shadow
   const shadowScale = Math.max(0.4, 1 - f.y / 25000);
   ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
   ctx.beginPath();
-  ctx.ellipse(sx, groundY, 22 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.ellipse(sx, groundY, 24 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.save();
@@ -90,76 +152,74 @@ function drawFighter(
     ctx.globalAlpha = 0.65;
   }
 
-  const isDownPose = f.action === 'down' || f.action === 'ko';
-  if (isDownPose) {
-    // Lying flat on ground
-    ctx.fillStyle = palette.primary;
-    ctx.fillRect(sx - 34, sy - 18, 68, 18);
-    ctx.fillStyle = palette.hair;
-    ctx.fillRect(f.facing === 1 ? sx - 34 : sx + 16, sy - 20, 18, 18);
+  // Shield aura
+  if (f.shieldTicks > 0) {
+    ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
+    ctx.fillStyle = 'rgba(96, 165, 250, 0.18)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy - 42, 34, 46, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  if (sheet) {
+    const { rect, anchor } = resolveFighterFrame(f, sheet.meta);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.translate(sx, sy);
+    if (f.facing === -1) ctx.scale(-1, 1);
+    const scale = 1.2;
+    ctx.drawImage(
+      sheet.canvas,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      -anchor[0] * scale,
+      -anchor[1] * scale,
+      rect.w * scale,
+      rect.h * scale,
+    );
+    ctx.restore();
   } else {
-    // Legs (secondary)
-    ctx.fillStyle = palette.secondary;
-    ctx.fillRect(sx - bodyW / 2 + 2, sy - 26, bodyW - 4, 26);
-
-    // Torso (primary)
-    ctx.fillStyle = f.action === 'hurt' ? '#ffffff' : palette.primary;
-    ctx.fillRect(sx - bodyW / 2, sy - 58, bodyW, 34);
-
-    // Head + hair
-    ctx.fillStyle = '#f3d5b5';
-    ctx.fillRect(sx - 13, sy - bodyH, 26, 22);
-    ctx.fillStyle = palette.hair;
-    ctx.fillRect(sx - 14, sy - bodyH, 28, 8);
-
-    // Facing indicator (eye visor + forward stripe)
-    ctx.fillStyle = '#111620';
-    const eyeX = f.facing === 1 ? sx + 4 : sx - 10;
-    ctx.fillRect(eyeX, sy - bodyH + 11, 6, 4);
-
-    // Accent belt / trim
-    ctx.fillStyle = palette.accent;
-    ctx.fillRect(sx - bodyW / 2, sy - 30, bodyW, 5);
-
-    // Guard shield visual
-    if (f.action === 'defend') {
-      ctx.fillStyle = f.actionTick >= (spec.guardStartup ?? 3)
-        ? 'rgba(96, 165, 250, 0.45)'
-        : 'rgba(148, 163, 184, 0.25)';
-      ctx.strokeStyle = '#93c5fd';
-      ctx.lineWidth = 2;
-      const shieldX = f.facing === 1 ? sx + 16 : sx - 28;
-      ctx.fillRect(shieldX, sy - 64, 12, 54);
-      ctx.strokeRect(shieldX, sy - 64, 12, 54);
-    }
-
-    // Active attack hitbox visual
-    const isActive =
-      (spec.activeRange !== null &&
-        f.actionTick >= spec.activeRange[0] &&
-        f.actionTick <= spec.activeRange[1]) ||
-      (spec.activeUntilLand !== undefined && f.actionTick >= spec.activeUntilLand && f.y > 0);
-
-    if (isActive) {
-      const rangePx = (spec.hitboxRange / STAGE_MAX_X) * STAGE_DRAW_W;
-      const hitX = f.facing === 1 ? sx : sx - rangePx;
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2;
-      ctx.fillRect(hitX, sy - 58, rangePx, 36);
-      ctx.strokeRect(hitX, sy - 58, rangePx, 36);
-    }
+    // Fallback while sprite is loading
+    const palette = PALETTES[f.paletteId];
+    ctx.fillStyle = palette.primary;
+    ctx.fillRect(sx - 18, sy - bodyH, 36, bodyH);
   }
   ctx.restore();
 
-  // Player tag + current action name above head (clamped horizontally inside canvas)
-  const labelText = `${label} · ${f.action}`;
+  const actionDisplay =
+    f.action === 'special' && f.specialSlot !== null
+      ? getSpecial(f.characterId, f.specialSlot).name
+      : f.action;
+  const labelText = `${label} · ${actionDisplay}`;
   const labelX = Math.max(48, Math.min(CANVAS_W - 48, sx));
-  const labelY = sy - bodyH - 8 + labelOffsetY;
+  const labelY = sy - bodyH - 12 + labelOffsetY;
   ctx.font = 'bold 12px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillStyle = '#e2e8f0';
   ctx.fillText(labelText, labelX, labelY);
+}
+
+function drawSpecialCooldowns(
+  ctx: CanvasRenderingContext2D,
+  f: FighterState,
+  xStart: number,
+  alignRight: boolean,
+): void {
+  const cmds = ['防+前+攻', '防+上+攻', '防+下+攻'] as const;
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.textAlign = alignRight ? 'right' : 'left';
+  for (let i = 0; i < 3; i += 1) {
+    const slot = f.moves[i]!;
+    const sp = getSpecial(f.characterId, slot);
+    const cd = f.cooldowns[i]!;
+    const cdText = cd > 0 ? `${(cd / TICKS_PER_SECOND).toFixed(1)}s` : 'OK';
+    ctx.fillStyle = cd > 0 ? '#94a3b8' : '#fde047';
+    ctx.fillText(`${cmds[i]} ${sp.name} [${cdText}]`, xStart, 78 + i * 14);
+  }
 }
 
 function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
@@ -169,9 +229,9 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
 
   const barW = 300;
   const barH = 20;
-  const barY = 24;
+  const barY = 20;
 
-  // P1 HP bar (left)
+  // P1 HP bar
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(24, barY, barW, barH);
   const ratioA = fA.maxHp > 0 ? fA.hp / fA.maxHp : 0;
@@ -185,8 +245,9 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
   ctx.fillStyle = '#f8fafc';
   ctx.textAlign = 'left';
   ctx.fillText(`1P ${charA.name} Lv.${fA.level} (${fA.hp}/${fA.maxHp})`, 24, barY + 38);
+  drawSpecialCooldowns(ctx, fA, 24, false);
 
-  // P2 HP bar (right, fills right-to-left)
+  // P2 HP bar
   const rightBarX = CANVAS_W - 24 - barW;
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(rightBarX, barY, barW, barH);
@@ -199,8 +260,9 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
 
   ctx.textAlign = 'right';
   ctx.fillText(`2P ${charB.name} Lv.${fB.level} (${fB.hp}/${fB.maxHp})`, CANVAS_W - 24, barY + 38);
+  drawSpecialCooldowns(ctx, fB, CANVAS_W - 24, true);
 
-  // Countdown timer (center)
+  // Countdown timer
   const remainingTicks = Math.max(0, MAX_TICKS - state.tick);
   const seconds = Math.ceil(remainingTicks / TICKS_PER_SECOND);
   ctx.fillStyle = '#0f172a';
@@ -212,7 +274,6 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
   ctx.textAlign = 'center';
   ctx.fillText(String(seconds).padStart(2, '0'), CANVAS_W / 2, 42);
 
-  // Winner overlay
   if (state.winner !== null) {
     ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
     ctx.fillRect(0, 140, CANVAS_W, 130);
@@ -234,25 +295,39 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
   }
 }
 
-export function renderMatch(ctx: CanvasRenderingContext2D, state: MatchState): void {
+export function renderMatch(
+  ctx: CanvasRenderingContext2D,
+  state: MatchState,
+  assets: RenderAssets,
+): void {
   drawStage(ctx);
+  drawTraps(ctx, state, assets.effects);
 
-  // Detect close nameplates and stagger 2P upward so labels never overlap
   const posA = worldToScreen(state.fighters[0].x, state.fighters[0].y, state.fighters[0].z);
   const posB = worldToScreen(state.fighters[1].x, state.fighters[1].y, state.fighters[1].z);
   const labelsOverlap =
     Math.abs(posA.sx - posB.sx) < 110 && Math.abs(posA.sy - posB.sy) < 18;
 
-  // Depth sort by z (smaller z = further back, drawn first)
-  const drawOrder: Array<{ fighter: FighterState; label: string; labelOffsetY: number }> = [
-    { fighter: state.fighters[0], label: '1P', labelOffsetY: 0 },
-    { fighter: state.fighters[1], label: '2P', labelOffsetY: labelsOverlap ? -18 : 0 },
+  const drawOrder: Array<{
+    fighter: FighterState;
+    label: string;
+    labelOffsetY: number;
+    sheet: LoadedSpriteSheet | null;
+  }> = [
+    { fighter: state.fighters[0], label: '1P', labelOffsetY: 0, sheet: assets.sheets[0] },
+    {
+      fighter: state.fighters[1],
+      label: '2P',
+      labelOffsetY: labelsOverlap ? -18 : 0,
+      sheet: assets.sheets[1],
+    },
   ];
   drawOrder.sort((a, b) => a.fighter.z - b.fighter.z);
 
   for (const item of drawOrder) {
-    drawFighter(ctx, item.fighter, item.label, item.labelOffsetY);
+    drawFighter(ctx, item.fighter, item.label, item.labelOffsetY, item.sheet);
   }
 
+  drawProjectiles(ctx, state, assets.effects);
   drawHud(ctx, state);
 }

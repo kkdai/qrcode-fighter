@@ -3,6 +3,7 @@ export { cpuInput } from './ai.ts';
 export {
   calcBlockedDamage,
   calcDamage,
+  calcShieldDamage,
   createMatch,
   hashState,
   mirrorInput,
@@ -10,6 +11,8 @@ export {
   parseSpecialCommand,
   step,
 } from './sim.ts';
+export { SPECIALS, getSpecial } from './specials.ts';
+export type { SpecialEffect, SpecialKind, SpecialSpec } from './specials.ts';
 export {
   CHAR_HEIGHT,
   DOUBLE_TAP_WINDOW,
@@ -26,6 +29,7 @@ export {
   JUMP_VY,
   MATCH_SECONDS,
   MAX_TICKS,
+  PROJECTILE_HIT_X,
   RUN_SPEED_X,
   STAGE_MAX_X,
   STAGE_MAX_Z,
@@ -51,6 +55,8 @@ export type {
   MatchFighterConfig,
   MatchState,
   MatchWinner,
+  ProjectileState,
   Side,
   SpecialCommand,
+  TrapState,
 } from './types.ts';

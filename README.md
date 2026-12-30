@@ -14,31 +14,32 @@ npm install
 
 ## 常用指令
 
-### 啟動戰鬥原型（Vite 開發伺服器）
+### 啟動對戰與招式檢視器（Vite 開發伺服器）
 
 ```bash
 npm run dev
 ```
 
-開啟瀏覽器即可遊玩色塊版 1P vs CPU 或本機雙人對戰：
-- **1P vs CPU**：方向鍵移動（左右雙擊跑步）、`J` 攻、`K` 跳、`L` 防
-- **本機雙人**：1P `WASD` + `F`/`G`/`H`；2P 方向鍵 + `J`/`K`/`L`
+- 對戰頁：`/`（支援 1P vs CPU、本機雙人、選角色/配色/三招/等級、特技指令 `防+前/上/下+攻`）
+- 招式檢視器：`/viewer.html`（選角色與配色，逐一播放全部 18 組動作）
 
-### 建置前端
+### 產生與檢查角色 Sprite
+
+```bash
+npm run sprites
+npm run check:sprites
+```
+
+### 建置前端（含 `index.html` 與 `viewer.html`）
 
 ```bash
 npm run build
 ```
 
-### 執行測試
+### 執行測試與型別檢查
 
 ```bash
 npm test
-```
-
-### 型別檢查
-
-```bash
 npm run typecheck
 ```
 

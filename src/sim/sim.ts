@@ -1,5 +1,8 @@
 import { statsAtLevel } from '../gen/growth.ts';
+import type { MoveSlot } from '../gen/types.ts';
 import { ACTIONS } from './actions.ts';
+import { getSpecial } from './specials.ts';
+import type { SpecialEffect, SpecialSpec } from './specials.ts';
 import {
   CHAR_HEIGHT,
   DOUBLE_TAP_WINDOW,
@@ -15,6 +18,7 @@ import {
   INPUT_UP,
   JUMP_VY,
   MAX_TICKS,
+  PROJECTILE_HIT_X,
   RUN_SPEED_X,
   STAGE_MAX_X,
   STAGE_MAX_Z,
@@ -23,6 +27,7 @@ import {
   START_X_A,
   START_X_B,
   START_Z,
+  TICKS_PER_SECOND,
   WALK_SPEED_X,
   WALK_SPEED_Z,
   Z_HIT_THRESHOLD,
@@ -34,7 +39,10 @@ import type {
   Input,
   MatchConfig,
   MatchState,
+  ProjectileState,
+  Side,
   SpecialCommand,
+  TrapState,
 } from './types.ts';
 
 function clamp(v: number, min: number, max: number): number {
@@ -44,7 +52,6 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 export function nextRng(state: number): number {
-  // xorshift32 (non-zero seed guaranteed)
   let x = (state >>> 0) || 0x9e3779b9;
   x ^= (x << 13) >>> 0;
   x ^= x >>> 17;
@@ -60,8 +67,12 @@ export function calcBlockedDamage(rawDamage: number): number {
   return Math.max(1, Math.floor(rawDamage / 5));
 }
 
+export function calcShieldDamage(rawDamage: number, reducePct: number): number {
+  return Math.max(1, Math.floor((rawDamage * reducePct) / 100));
+}
+
 /**
- * M2 hook: parses defend + direction + attack input command.
+ * Parses defend + direction + newly-pressed attack into a special command.
  */
 export function parseSpecialCommand(
   input: Input,
@@ -76,6 +87,13 @@ export function parseSpecialCommand(
   if ((input & forwardBit) !== 0) return 'forward';
   if ((input & INPUT_UP) !== 0) return 'up';
   if ((input & INPUT_DOWN) !== 0) return 'down';
+  return null;
+}
+
+function commandToEquippedIndex(cmd: SpecialCommand): 0 | 1 | 2 | null {
+  if (cmd === 'forward') return 0;
+  if (cmd === 'up') return 1;
+  if (cmd === 'down') return 2;
   return null;
 }
 
@@ -97,6 +115,7 @@ function createFighterState(
   return {
     characterId: config.fighter.characterId,
     paletteId: config.fighter.paletteId,
+    moves: [config.fighter.moves[0], config.fighter.moves[1], config.fighter.moves[2]],
     level: config.level,
     maxHp: stats.hp,
     hp: stats.hp,
@@ -118,6 +137,14 @@ function createFighterState(
     prevInput: 0,
     lastTapDir: 0,
     lastTapTick: -100,
+    specialSlot: null,
+    specialSegmentHit: -1,
+    specialShotsFired: 0,
+    grabHit: false,
+    cooldowns: [0, 0, 0],
+    healUses: [0, 0, 0],
+    shieldTicks: 0,
+    shieldReduce: 0,
   };
 }
 
@@ -130,21 +157,41 @@ export function createMatch(config: MatchConfig): MatchState {
       createFighterState(config.fighters[0], START_X_A, 1),
       createFighterState(config.fighters[1], START_X_B, -1),
     ],
+    projectiles: [],
+    traps: [],
     winner: null,
     endReason: null,
   };
 }
 
-function enterAction(f: FighterState, action: ActionId): void {
+function enterAction(f: FighterState, action: ActionId, specialSlot: MoveSlot | null = null): void {
   f.action = action;
   f.actionTick = 0;
   f.hasHit = false;
+  f.specialSlot = action === 'special' ? specialSlot : null;
+  f.specialSegmentHit = -1;
+  f.specialShotsFired = 0;
+  f.grabHit = false;
   if (action !== 'hurt') {
     f.comboHits = 0;
   }
   if (action === 'idle' || action === 'walk' || action === 'defend' || action === 'airLand') {
     f.usedAirAttack = false;
   }
+}
+
+function getActiveSpecialSpec(f: FighterState): SpecialSpec | null {
+  if (f.action !== 'special' || f.specialSlot === null) return null;
+  return getSpecial(f.characterId, f.specialSlot);
+}
+
+function isFighterInvincible(f: FighterState): boolean {
+  if (ACTIONS[f.action].invincible) return true;
+  const sp = getActiveSpecialSpec(f);
+  if (sp !== null && sp.invincibleStartup && f.actionTick < sp.startup) {
+    return true;
+  }
+  return false;
 }
 
 function isAttackActive(f: FighterState): boolean {
@@ -163,8 +210,60 @@ function isGuardActive(f: FighterState): boolean {
   return spec.guardStartup !== undefined && f.actionTick >= spec.guardStartup;
 }
 
-function updateFighterPreHit(f: FighterState, input: Input, tick: number): FighterState {
-  const next: FighterState = { ...f };
+function tryStartSpecial(f: FighterState, input: Input): boolean {
+  const cmd = parseSpecialCommand(input, f.prevInput, f.facing);
+  const idx = commandToEquippedIndex(cmd);
+  if (idx === null) return false;
+  if (f.cooldowns[idx] > 0) return false;
+
+  const slot = f.moves[idx];
+  const spec = getSpecial(f.characterId, slot);
+  if (spec.kind === 'heal' && spec.uses !== undefined && f.healUses[idx] >= spec.uses) {
+    return false;
+  }
+
+  f.cooldowns[idx] = spec.cooldownSec * TICKS_PER_SECOND;
+  enterAction(f, 'special', slot);
+  f.vx = 0;
+  f.vz = 0;
+  return true;
+}
+
+type PreHitResult = {
+  fighter: FighterState;
+  spawnedProjectiles: ProjectileState[];
+  spawnedTrap: TrapState | null;
+  grabThrowTriggered: boolean;
+};
+
+function updateFighterPreHit(
+  f: FighterState,
+  side: Side,
+  input: Input,
+  tick: number,
+): PreHitResult {
+  const next: FighterState = {
+    ...f,
+    moves: [f.moves[0], f.moves[1], f.moves[2]],
+    cooldowns: [
+      Math.max(0, f.cooldowns[0] - 1),
+      Math.max(0, f.cooldowns[1] - 1),
+      Math.max(0, f.cooldowns[2] - 1),
+    ],
+    healUses: [f.healUses[0], f.healUses[1], f.healUses[2]],
+  };
+
+  if (next.shieldTicks > 0) {
+    next.shieldTicks -= 1;
+    if (next.shieldTicks === 0) {
+      next.shieldReduce = 0;
+    }
+  }
+
+  const spawnedProjectiles: ProjectileState[] = [];
+  let spawnedTrap: TrapState | null = null;
+  let grabThrowTriggered = false;
+
   const pressed = input & ~next.prevInput;
 
   const leftHeld = (input & INPUT_LEFT) !== 0;
@@ -195,7 +294,16 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
 
   // Advance timer for timed actions
   const currentSpec = ACTIONS[next.action];
-  if (next.action === 'hurt') {
+  if (next.action === 'special') {
+    const sp = getActiveSpecialSpec(next)!;
+    const total = sp.startup + sp.active + sp.recovery;
+    const nextTick = next.actionTick + 1;
+    if (nextTick >= total) {
+      enterAction(next, 'idle');
+    } else {
+      next.actionTick = nextTick;
+    }
+  } else if (next.action === 'hurt') {
     const nextTick = next.actionTick + 1;
     if (nextTick >= next.hurtDuration) {
       enterAction(next, 'idle');
@@ -205,7 +313,6 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
     }
   } else if (currentSpec.totalTicks !== null) {
     const nextTick = next.actionTick + 1;
-    // Check recovery cancel for combo attacks (jab1 -> jab2 -> jab3)
     if (
       currentSpec.recoveryCancelTo !== undefined &&
       currentSpec.activeRange !== null &&
@@ -219,14 +326,22 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
     } else {
       next.actionTick = nextTick;
     }
-  } else if (next.action === 'defend' || next.action === 'jump' || next.action === 'airAttack' || next.action === 'fall') {
+  } else if (
+    next.action === 'defend' ||
+    next.action === 'jump' ||
+    next.action === 'airAttack' ||
+    next.action === 'fall' ||
+    next.action === 'grabbed'
+  ) {
     next.actionTick += 1;
   }
 
   // State transitions & velocity based on current action
   const action = next.action;
   if (action === 'idle' || action === 'walk') {
-    if ((input & INPUT_DEFEND) !== 0) {
+    if (tryStartSpecial(next, input)) {
+      // Entered special on same tick as defend+dir+attack
+    } else if ((input & INPUT_DEFEND) !== 0) {
       enterAction(next, 'defend');
       next.vx = 0;
       next.vz = 0;
@@ -265,7 +380,9 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
       next.vz = 0;
     }
   } else if (action === 'run') {
-    if ((input & INPUT_DEFEND) !== 0) {
+    if (tryStartSpecial(next, input)) {
+      // Entered special from run
+    } else if ((input & INPUT_DEFEND) !== 0) {
       enterAction(next, 'defend');
       next.vx = 0;
       next.vz = 0;
@@ -279,7 +396,6 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
       next.vx = next.facing * (ACTIONS.runAttack.lungeSpeedX ?? 0);
       next.vz = 0;
     } else if (dirX === -next.facing) {
-      // Opposite direction stops run
       enterAction(next, 'idle');
       next.vx = 0;
       next.vz = 0;
@@ -289,7 +405,9 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
       next.vz = dirZ * WALK_SPEED_Z;
     }
   } else if (action === 'defend') {
-    if ((input & INPUT_DEFEND) === 0) {
+    if (tryStartSpecial(next, input)) {
+      // Entered special from defend
+    } else if ((input & INPUT_DEFEND) === 0) {
       enterAction(next, 'idle');
     }
     next.vx = 0;
@@ -304,6 +422,8 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
     const inLunge = spec.activeRange !== null && next.actionTick <= spec.activeRange[1];
     next.vx = inLunge ? next.facing * (spec.lungeSpeedX ?? 0) : 0;
     next.vz = 0;
+  } else if (action === 'special') {
+    // Handled below
   } else if (
     action === 'jab1' ||
     action === 'jab2' ||
@@ -312,10 +432,92 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
     action === 'hurt' ||
     action === 'down' ||
     action === 'getup' ||
-    action === 'ko'
+    action === 'ko' ||
+    action === 'grabbed'
   ) {
     next.vx = 0;
     next.vz = 0;
+  }
+
+  // Execute data-driven special tick behavior
+  if (next.action === 'special') {
+    const sp = getActiveSpecialSpec(next)!;
+    const t = next.actionTick;
+    next.vx = 0;
+    next.vz = 0;
+
+    if (sp.kind === 'projectile') {
+      const count = sp.count ?? 1;
+      const interval = sp.interval ?? 0;
+      const fireTick = sp.startup + next.specialShotsFired * interval;
+      if (next.specialShotsFired < count && t === fireTick) {
+        next.specialShotsFired += 1;
+        spawnedProjectiles.push({
+          owner: side,
+          characterId: next.characterId,
+          slot: sp.slot,
+          x: clamp(next.x + next.facing * 2000, STAGE_MIN_X, STAGE_MAX_X),
+          y: next.y + 3000,
+          z: next.z,
+          vx: next.facing * (sp.speed ?? 600),
+          facing: next.facing,
+          life: sp.life ?? 60,
+          zHalf: sp.zHalf ?? Z_HIT_THRESHOLD,
+          power: sp.power,
+          atk: next.atk,
+          effect: sp.effect,
+        });
+      }
+    } else if (sp.kind === 'lunge') {
+      const inActive = t >= sp.startup && t < sp.startup + sp.active;
+      if (inActive) {
+        next.vx = next.facing * (sp.speed ?? 700);
+        if (sp.hopVy !== undefined && t === sp.startup) {
+          next.vy = sp.hopVy;
+        }
+      }
+    } else if (sp.kind === 'trap') {
+      if (t === sp.startup) {
+        spawnedTrap = {
+          owner: side,
+          characterId: next.characterId,
+          slot: sp.slot,
+          x: clamp(next.x + next.facing * (sp.offset ?? 0), STAGE_MIN_X, STAGE_MAX_X),
+          z: next.z,
+          facing: next.facing,
+          armRemaining: sp.arm ?? 20,
+          life: sp.life ?? 300,
+          rx: sp.rx ?? 2500,
+          rz: sp.rz ?? 2000,
+          power: sp.power,
+          atk: next.atk,
+          effect: sp.effect,
+        };
+      }
+    } else if (sp.kind === 'teleport') {
+      if (t === sp.startup) {
+        next.x = clamp(next.x + next.facing * (sp.distance ?? 20000), STAGE_MIN_X, STAGE_MAX_X);
+      }
+    } else if (sp.kind === 'shield') {
+      if (t === sp.startup) {
+        next.shieldTicks = sp.duration ?? 90;
+        next.shieldReduce = sp.reduce ?? 30;
+      }
+    } else if (sp.kind === 'heal') {
+      if (t === sp.startup) {
+        const idx = next.moves.indexOf(sp.slot);
+        if (idx === 0 || idx === 1 || idx === 2) {
+          next.healUses[idx] += 1;
+        }
+        const healAmount = Math.floor((next.maxHp * (sp.pct ?? 15)) / 100);
+        next.hp = Math.min(next.maxHp, next.hp + healAmount);
+      }
+    } else if (sp.kind === 'grab') {
+      const throwTick = sp.startup + sp.active + Math.floor(sp.recovery / 2);
+      if (next.grabHit && t === throwTick) {
+        grabThrowTriggered = true;
+      }
+    }
   }
 
   // Integrate physics
@@ -323,20 +525,24 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
   next.z = clamp(next.z + next.vz, STAGE_MIN_Z, STAGE_MAX_Z);
 
   const postSpec = ACTIONS[next.action];
-  if (postSpec.airborne) {
+  const isHoppingSpecial =
+    next.action === 'special' && (next.y > 0 || next.vy > 0);
+  if (postSpec.airborne || isHoppingSpecial) {
     next.y += next.vy;
     next.vy -= GRAVITY;
     if (next.y <= 0) {
       next.y = 0;
       next.vy = 0;
-      next.vx = 0;
-      next.vz = 0;
-      if (next.action === 'airAttack') {
-        enterAction(next, 'airLand');
-      } else if (next.action === 'fall') {
-        enterAction(next, 'down');
-      } else {
-        enterAction(next, 'idle');
+      if (postSpec.airborne) {
+        next.vx = 0;
+        next.vz = 0;
+        if (next.action === 'airAttack') {
+          enterAction(next, 'airLand');
+        } else if (next.action === 'fall') {
+          enterAction(next, 'down');
+        } else {
+          enterAction(next, 'idle');
+        }
       }
     }
   } else {
@@ -345,44 +551,155 @@ function updateFighterPreHit(f: FighterState, input: Input, tick: number): Fight
   }
 
   next.prevInput = input;
-  return next;
+  return {
+    fighter: next,
+    spawnedProjectiles,
+    spawnedTrap,
+    grabThrowTriggered,
+  };
 }
 
 type HitEvent = {
   power: number;
-  hitstun: number;
-  knockdown: boolean;
+  effect: SpecialEffect;
   attackerAtk: number;
   attackerX: number;
   attackerFacing: Facing;
+  ignoreGuard: boolean;
+  ignoreShield: boolean;
+  segmentIndex?: number;
+  isGrabConnect?: boolean;
 };
 
-function checkHit(attacker: FighterState, defender: FighterState): HitEvent | null {
-  if (attacker.hasHit) return null;
-  if (!isAttackActive(attacker)) return null;
-  if (ACTIONS[defender.action].invincible) return null;
+function checkFighterHit(attacker: FighterState, defender: FighterState): HitEvent | null {
+  if (isFighterInvincible(defender)) return null;
 
-  const spec = ACTIONS[attacker.action];
-  const relX = (defender.x - attacker.x) * attacker.facing;
-  if (relX < 0 || relX > spec.hitboxRange) return null;
-  if (Math.abs(defender.z - attacker.z) > Z_HIT_THRESHOLD) return null;
-  if (Math.abs(defender.y - attacker.y) > CHAR_HEIGHT) return null;
+  // Normal actions (jab1..3, runAttack, airAttack)
+  if (attacker.action !== 'special') {
+    if (attacker.hasHit) return null;
+    if (!isAttackActive(attacker)) return null;
 
-  return {
-    power: spec.power,
-    hitstun: spec.hitstun,
-    knockdown: spec.knockdown,
-    attackerAtk: attacker.atk,
-    attackerX: attacker.x,
-    attackerFacing: attacker.facing,
-  };
+    const spec = ACTIONS[attacker.action];
+    const relX = (defender.x - attacker.x) * attacker.facing;
+    if (relX < 0 || relX > spec.hitboxRange) return null;
+    if (Math.abs(defender.z - attacker.z) > Z_HIT_THRESHOLD) return null;
+    if (Math.abs(defender.y - attacker.y) > CHAR_HEIGHT) return null;
+
+    return {
+      power: spec.power,
+      effect: spec.knockdown ? { type: 'down' } : { type: 'stun', ticks: spec.hitstun },
+      attackerAtk: attacker.atk,
+      attackerX: attacker.x,
+      attackerFacing: attacker.facing,
+      ignoreGuard: false,
+      ignoreShield: false,
+    };
+  }
+
+  // Special actions
+  const sp = getActiveSpecialSpec(attacker);
+  if (sp === null) return null;
+  const t = attacker.actionTick;
+  if (t < sp.startup || t >= sp.startup + sp.active) return null;
+
+  if (sp.kind === 'melee' || sp.kind === 'lunge') {
+    const hits = sp.hits ?? 1;
+    const seg = Math.min(hits - 1, Math.floor(((t - sp.startup) * hits) / sp.active));
+    if (seg <= attacker.specialSegmentHit) return null;
+
+    const range = sp.range ?? 6500;
+    const relX = (defender.x - attacker.x) * attacker.facing;
+    const minRelX = sp.kind === 'lunge' ? -2000 : 0;
+    if (relX < minRelX || relX > range) return null;
+    if (Math.abs(defender.z - attacker.z) > Z_HIT_THRESHOLD) return null;
+    if (Math.abs(defender.y - attacker.y) > CHAR_HEIGHT) return null;
+
+    return {
+      power: sp.power,
+      effect: sp.effect,
+      attackerAtk: attacker.atk,
+      attackerX: attacker.x,
+      attackerFacing: attacker.facing,
+      ignoreGuard: false,
+      ignoreShield: false,
+      segmentIndex: seg,
+    };
+  }
+
+  if (sp.kind === 'area') {
+    if (attacker.specialSegmentHit >= 0) return null;
+    const cx = clamp(attacker.x + attacker.facing * (sp.offset ?? 0), STAGE_MIN_X, STAGE_MAX_X);
+    if (Math.abs(defender.x - cx) > (sp.rx ?? 4000)) return null;
+    if (Math.abs(defender.z - attacker.z) > (sp.rz ?? 2500)) return null;
+    if (Math.abs(defender.y - attacker.y) > CHAR_HEIGHT) return null;
+
+    return {
+      power: sp.power,
+      effect: sp.effect,
+      attackerAtk: attacker.atk,
+      attackerX: cx,
+      attackerFacing: attacker.facing,
+      ignoreGuard: false,
+      ignoreShield: false,
+      segmentIndex: 0,
+    };
+  }
+
+  if (sp.kind === 'teleport') {
+    if (attacker.specialSegmentHit >= 0) return null;
+    const range = sp.range ?? 6000;
+    if (Math.abs(defender.x - attacker.x) > range) return null;
+    if (Math.abs(defender.z - attacker.z) > Z_HIT_THRESHOLD) return null;
+    if (Math.abs(defender.y - attacker.y) > CHAR_HEIGHT) return null;
+
+    return {
+      power: sp.power,
+      effect: sp.effect,
+      attackerAtk: attacker.atk,
+      attackerX: attacker.x,
+      attackerFacing: attacker.facing,
+      ignoreGuard: false,
+      ignoreShield: false,
+      segmentIndex: 0,
+    };
+  }
+
+  if (sp.kind === 'grab') {
+    if (attacker.grabHit) return null;
+    const range = sp.range ?? 6500;
+    const relX = (defender.x - attacker.x) * attacker.facing;
+    if (relX < 0 || relX > range) return null;
+    if (Math.abs(defender.z - attacker.z) > Z_HIT_THRESHOLD) return null;
+    if (Math.abs(defender.y - attacker.y) > CHAR_HEIGHT) return null;
+
+    return {
+      power: 0,
+      effect: { type: 'none' },
+      attackerAtk: attacker.atk,
+      attackerX: attacker.x,
+      attackerFacing: attacker.facing,
+      ignoreGuard: true,
+      ignoreShield: true,
+      segmentIndex: 0,
+      isGrabConnect: true,
+    };
+  }
+
+  return null;
 }
 
 function applyHit(defender: FighterState, hit: HitEvent): void {
   const rawDamage = calcDamage(hit.power, hit.attackerAtk, defender.def);
   const fromFront = (hit.attackerX - defender.x) * defender.facing >= 0;
-  const blocked = isGuardActive(defender) && fromFront;
-  const damage = blocked ? calcBlockedDamage(rawDamage) : rawDamage;
+  const guarded = !hit.ignoreGuard && isGuardActive(defender) && fromFront;
+  const shielded = !hit.ignoreShield && defender.shieldTicks > 0;
+
+  let damage = rawDamage;
+  if (guarded) {
+    damage = calcBlockedDamage(rawDamage);
+  } else if (shielded) {
+    damage = calcShieldDamage(rawDamage, defender.shieldReduce);
+  }
 
   defender.hp = Math.max(0, defender.hp - damage);
 
@@ -397,22 +714,33 @@ function applyHit(defender: FighterState, hit: HitEvent): void {
     return;
   }
 
-  if (blocked) {
-    // Guard absorbs hitstun and knockdown; does not count toward comboHits
+  if (guarded || shielded) {
+    // Guard or shield absorbs hitstun/knockdown and does not count toward comboHits
     return;
   }
 
   const nextComboHits = defender.action === 'hurt' ? defender.comboHits + 1 : 1;
   const forceKnockdown = nextComboHits >= 3;
 
-  if (hit.knockdown || forceKnockdown || defender.y > 0) {
+  if (hit.effect.type === 'push') {
+    const pushDir: Facing =
+      defender.x > hit.attackerX
+        ? 1
+        : defender.x < hit.attackerX
+          ? -1
+          : hit.attackerFacing;
+    defender.x = clamp(defender.x + pushDir * hit.effect.distance, STAGE_MIN_X, STAGE_MAX_X);
+  }
+
+  if (hit.effect.type === 'down' || forceKnockdown || defender.y > 0) {
     enterAction(defender, 'fall');
     defender.vy = FALL_VY;
     defender.vx = hit.attackerFacing * FALL_VX;
     defender.vz = 0;
   } else {
+    const stunTicks = hit.effect.type === 'stun' ? hit.effect.ticks : 18;
     enterAction(defender, 'hurt');
-    defender.hurtDuration = hit.hitstun;
+    defender.hurtDuration = stunTicks;
     defender.comboHits = nextComboHits;
     defender.vx = 0;
     defender.vz = 0;
@@ -460,26 +788,206 @@ export function step(state: MatchState, inputs: readonly [Input, Input]): MatchS
   const nextTick = state.tick + 1;
   const rng = nextRng(state.rng);
 
-  // Phase 1: independent movement & action updates
-  const fA = updateFighterPreHit(state.fighters[0], inputs[0], nextTick);
-  const fB = updateFighterPreHit(state.fighters[1], inputs[1], nextTick);
+  // Phase 1: independent fighter updates
+  const preA = updateFighterPreHit(state.fighters[0], 0, inputs[0], nextTick);
+  const preB = updateFighterPreHit(state.fighters[1], 1, inputs[1], nextTick);
+  const fA = preA.fighter;
+  const fB = preB.fighter;
 
-  // Phase 2: evaluate hits simultaneously before mutating either fighter
-  const hitOnB = checkHit(fA, fB);
-  const hitOnA = checkHit(fB, fA);
+  // Release grabbed fighter if grabber is no longer holding them
+  if (fA.action === 'grabbed' && !(fB.action === 'special' && fB.grabHit)) {
+    enterAction(fA, 'idle');
+  }
+  if (fB.action === 'grabbed' && !(fA.action === 'special' && fA.grabHit)) {
+    enterAction(fB, 'idle');
+  }
 
-  // Phase 3: mark hasHit on both attackers first, then apply hits symmetrically
+  // Advance existing projectiles & add newly spawned ones
+  const projectiles: ProjectileState[] = [];
+  for (const p of state.projectiles) {
+    const nx = p.x + p.vx;
+    const nlife = p.life - 1;
+    if (nx >= STAGE_MIN_X && nx <= STAGE_MAX_X && nlife > 0) {
+      projectiles.push({ ...p, x: nx, life: nlife });
+    }
+  }
+  projectiles.push(...preA.spawnedProjectiles, ...preB.spawnedProjectiles);
+
+  // Advance existing traps & replace per-owner when newly placed
+  let traps: TrapState[] = [];
+  for (const tr of state.traps) {
+    if (tr.armRemaining > 0) {
+      traps.push({ ...tr, armRemaining: tr.armRemaining - 1 });
+    } else if (tr.life > 1) {
+      traps.push({ ...tr, life: tr.life - 1 });
+    }
+  }
+  if (preA.spawnedTrap !== null) {
+    traps = traps.filter((tr) => tr.owner !== 0);
+    traps.push(preA.spawnedTrap);
+  }
+  if (preB.spawnedTrap !== null) {
+    traps = traps.filter((tr) => tr.owner !== 1);
+    traps.push(preB.spawnedTrap);
+  }
+
+  // Phase 2: evaluate ALL hits simultaneously before mutating either fighter
+  const hitOnB = checkFighterHit(fA, fB);
+  const hitOnA = checkFighterHit(fB, fA);
+
+  const projHitsOnA: HitEvent[] = [];
+  const projHitsOnB: HitEvent[] = [];
+  const remainingProjectiles: ProjectileState[] = [];
+
+  for (const p of projectiles) {
+    const target = p.owner === 0 ? fB : fA;
+    const hit =
+      !isFighterInvincible(target) &&
+      Math.abs(target.x - p.x) <= PROJECTILE_HIT_X &&
+      Math.abs(target.z - p.z) <= p.zHalf &&
+      target.y <= CHAR_HEIGHT;
+
+    if (hit) {
+      const ev: HitEvent = {
+        power: p.power,
+        effect: p.effect,
+        attackerAtk: p.atk,
+        attackerX: p.x,
+        attackerFacing: p.facing,
+        ignoreGuard: false,
+        ignoreShield: false,
+      };
+      if (p.owner === 0) {
+        projHitsOnB.push(ev);
+      } else {
+        projHitsOnA.push(ev);
+      }
+    } else {
+      remainingProjectiles.push(p);
+    }
+  }
+
+  const trapHitsOnA: HitEvent[] = [];
+  const trapHitsOnB: HitEvent[] = [];
+  const remainingTraps: TrapState[] = [];
+
+  for (const tr of traps) {
+    const target = tr.owner === 0 ? fB : fA;
+    const triggered =
+      tr.armRemaining === 0 &&
+      !isFighterInvincible(target) &&
+      Math.abs(target.x - tr.x) <= tr.rx &&
+      Math.abs(target.z - tr.z) <= tr.rz &&
+      target.y <= CHAR_HEIGHT;
+
+    if (triggered) {
+      const ev: HitEvent = {
+        power: tr.power,
+        effect: tr.effect,
+        attackerAtk: tr.atk,
+        attackerX: tr.x,
+        attackerFacing: tr.facing,
+        ignoreGuard: false,
+        ignoreShield: false,
+      };
+      if (tr.owner === 0) {
+        trapHitsOnB.push(ev);
+      } else {
+        trapHitsOnA.push(ev);
+      }
+    } else {
+      remainingTraps.push(tr);
+    }
+  }
+
+  // Phase 3: mark attacker hit flags FIRST on both sides, then apply hits symmetrically
   if (hitOnB !== null) {
-    fA.hasHit = true;
+    if (hitOnB.segmentIndex !== undefined) {
+      fA.specialSegmentHit = hitOnB.segmentIndex;
+      if (hitOnB.isGrabConnect) fA.grabHit = true;
+    } else {
+      fA.hasHit = true;
+    }
   }
   if (hitOnA !== null) {
-    fB.hasHit = true;
+    if (hitOnA.segmentIndex !== undefined) {
+      fB.specialSegmentHit = hitOnA.segmentIndex;
+      if (hitOnA.isGrabConnect) fB.grabHit = true;
+    } else {
+      fB.hasHit = true;
+    }
   }
+
+  // Apply fighter melee/special hits (handle grab connects separately)
   if (hitOnB !== null) {
-    applyHit(fB, hitOnB);
+    if (hitOnB.isGrabConnect) {
+      enterAction(fB, 'grabbed');
+      fB.x = clamp(fA.x + fA.facing * 3500, STAGE_MIN_X, STAGE_MAX_X);
+      fB.z = fA.z;
+      fB.y = 0;
+    } else {
+      applyHit(fB, hitOnB);
+    }
   }
   if (hitOnA !== null) {
-    applyHit(fA, hitOnA);
+    if (hitOnA.isGrabConnect) {
+      enterAction(fA, 'grabbed');
+      fA.x = clamp(fB.x + fB.facing * 3500, STAGE_MIN_X, STAGE_MAX_X);
+      fA.z = fB.z;
+      fA.y = 0;
+    } else {
+      applyHit(fA, hitOnA);
+    }
+  }
+
+  // Apply grab throws triggered on this tick
+  if (preA.grabThrowTriggered && fB.action === 'grabbed') {
+    const sp = getActiveSpecialSpec(fA)!;
+    fA.grabHit = false;
+    applyHit(fB, {
+      power: sp.power,
+      effect: sp.effect,
+      attackerAtk: fA.atk,
+      attackerX: fA.x,
+      attackerFacing: fA.facing,
+      ignoreGuard: true,
+      ignoreShield: true,
+    });
+  }
+  if (preB.grabThrowTriggered && fA.action === 'grabbed') {
+    const sp = getActiveSpecialSpec(fB)!;
+    fB.grabHit = false;
+    applyHit(fA, {
+      power: sp.power,
+      effect: sp.effect,
+      attackerAtk: fB.atk,
+      attackerX: fB.x,
+      attackerFacing: fB.facing,
+      ignoreGuard: true,
+      ignoreShield: true,
+    });
+  }
+
+  // Apply projectile & trap hits
+  for (const ev of projHitsOnB) {
+    if (fB.hp > 0) applyHit(fB, ev);
+  }
+  for (const ev of projHitsOnA) {
+    if (fA.hp > 0) applyHit(fA, ev);
+  }
+  for (const ev of trapHitsOnB) {
+    if (fB.hp > 0) applyHit(fB, ev);
+  }
+  for (const ev of trapHitsOnA) {
+    if (fA.hp > 0) applyHit(fA, ev);
+  }
+
+  // If a grabber was hit & interrupted while holding, release the grabbed opponent
+  if (fA.action === 'grabbed' && !(fB.action === 'special' && fB.grabHit)) {
+    enterAction(fA, 'idle');
+  }
+  if (fB.action === 'grabbed' && !(fA.action === 'special' && fA.grabHit)) {
+    enterAction(fB, 'idle');
   }
 
   // Phase 4: match end resolution
@@ -496,7 +1004,6 @@ export function step(state: MatchState, inputs: readonly [Input, Input]): MatchS
     winner = 0;
     endReason = 'ko';
   } else if (nextTick >= MAX_TICKS) {
-    // Compare hp / maxHp via integer cross-multiplication
     const lhs = fA.hp * fB.maxHp;
     const rhs = fB.hp * fA.maxHp;
     if (lhs > rhs) {
@@ -513,13 +1020,14 @@ export function step(state: MatchState, inputs: readonly [Input, Input]): MatchS
     tick: nextTick,
     rng,
     fighters: [fA, fB],
+    projectiles: remainingProjectiles,
+    traps: remainingTraps,
     winner,
     endReason,
   };
 }
 
 export function hashState(state: MatchState): string {
-  // Deterministic 128-bit hash (two 64-bit FNV-1a lanes) over canonical JSON, zero node:* deps
   const payload = JSON.stringify(state);
   let h1 = 0xcbf29ce484222325n;
   let h2 = 0x84222325cbf29ce4n;

@@ -11,7 +11,9 @@
     "build": "vite build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "gen": "node src/gen/cli.ts"
+    "gen": "node src/gen/cli.ts",
+    "sprites": "node tools/spritegen/index.ts",
+    "check:sprites": "node tools/spritegen/check.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
