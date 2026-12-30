@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QRCode Fighter — M1 戰鬥原型</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        background: #141821;
+        color: #e8edf5;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 14px;
+        background: #1e2533;
+        border: 1px solid #2e384d;
+        border-radius: 8px;
+        font-size: 14px;
+      }
+      .toolbar label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .toolbar select,
+      .toolbar input,
+      .toolbar button {
+        background: #111620;
+        color: #e8edf5;
+        border: 1px solid #3c4863;
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-size: 14px;
+      }
+      .toolbar button {
+        cursor: pointer;
+        background: #2b6cb0;
+        border-color: #3b82f6;
+        font-weight: 600;
+      }
+      .toolbar button:hover {
+        background: #3182ce;
+      }
+      canvas {
+        display: block;
+        border: 2px solid #344058;
+        border-radius: 8px;
+        background: #0d1117;
+        max-width: 100%;
+      }
+      .controls-hint {
+        font-size: 13px;
+        color: #9fb0cc;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="toolbar">
+      <label>
+        模式
+        <select id="mode-select">
+          <option value="cpu">1P vs CPU</option>
+          <option value="pvp">本機雙人</option>
+        </select>
+      </label>
+      <label>
+        1P 等級
+        <input id="level-a" type="number" min="1" max="30" value="15" style="width: 60px" />
+      </label>
+      <label>
+        2P 等級
+        <input id="level-b" type="number" min="1" max="30" value="15" style="width: 60px" />
+      </label>
+      <button id="restart-btn" type="button">重新開始</button>
+    </div>
+    <canvas id="arena" width="800" height="450"></canvas>
+    <div id="controls-hint" class="controls-hint"></div>
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>

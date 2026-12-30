@@ -2,10 +2,6 @@ import { createHash, createHmac } from 'node:crypto';
 import {
   CHARACTER_COUNT,
   GROWTH_COUNT,
-  GROWTH_CURVES,
-  GROWTHS,
-  MAX_LEVEL,
-  MIN_LEVEL,
   MOVE_COMBINATIONS,
   PALETTE_COUNT,
   RULE_VERSION,
@@ -19,15 +15,11 @@ import type {
   Stats,
 } from './types.ts';
 
+export { statsAtLevel, xpToNext } from './growth.ts';
+
 const QR_HASH_PATTERN = /^[0-9a-f]{64}$/;
 const BUDGET_MIN = 2850;
 const BUDGET_MAX = 3150;
-
-function assertLevel(level: number): void {
-  if (!Number.isInteger(level) || level < MIN_LEVEL || level > MAX_LEVEL) {
-    throw new RangeError(`level must be an integer between ${MIN_LEVEL} and ${MAX_LEVEL}, got ${level}`);
-  }
-}
 
 function divFloor(num: number, den: number): number {
   return Math.floor(num / den);
@@ -101,20 +93,4 @@ export function generateFighter(hash: string, secret: string): Fighter {
     base,
     growthId,
   };
-}
-
-export function statsAtLevel(fighter: Fighter, level: number): Stats {
-  assertLevel(level);
-  const growth = GROWTHS[fighter.growthId];
-  const progress = GROWTH_CURVES[growth.curve](level);
-  return {
-    hp: fighter.base.hp + divFloor(fighter.base.hp * growth.bonus.hp * progress, 100000),
-    atk: fighter.base.atk + divFloor(fighter.base.atk * growth.bonus.atk * progress, 100000),
-    def: fighter.base.def + divFloor(fighter.base.def * growth.bonus.def * progress, 100000),
-  };
-}
-
-export function xpToNext(level: number): number {
-  assertLevel(level);
-  return 100 + 20 * (level - 1);
 }
