@@ -7,28 +7,10 @@ import {
   MAX_LEVEL,
   PALETTE_COUNT,
 } from '../gen/registry.ts';
-import type { CharacterId, GrowthCurve, GrowthId } from '../gen/types.ts';
+import type { CharacterId, GrowthId } from '../gen/types.ts';
 import { MATCH_SECONDS, SPECIALS } from '../sim/index.ts';
-import type { SpecialKind } from '../sim/index.ts';
+import { CURVE_DESC_LABELS, KIND_LABELS } from './labels.ts';
 import { loadCharacterSprite } from './sprites.ts';
-
-const KIND_LABELS: Readonly<Record<SpecialKind, string>> = {
-  melee: '近戰',
-  projectile: '飛彈',
-  lunge: '突進',
-  area: '範圍',
-  trap: '陷阱',
-  grab: '抓投',
-  teleport: '瞬移',
-  shield: '護盾',
-  heal: '回復',
-};
-
-const CURVE_LABELS: Readonly<Record<GrowthCurve, string>> = {
-  linear: '穩定平均成長',
-  early: '前期成長特別快，中後期漸緩',
-  late: '前期較慢，過 Lv.15 後大幅追上',
-};
 
 const MOVE_DESCRIPTIONS: Readonly<Record<CharacterId, readonly [string, string, string, string, string, string]>> = {
   // 0: 鍛哥（鐵匠）
@@ -52,10 +34,10 @@ const MOVE_DESCRIPTIONS: Readonly<Record<CharacterId, readonly [string, string, 
   // 2: 炭叔（烤攤主）
   2: [
     '丟出遠距離炭火球，冷卻短，命中把對手擊倒。',
-    '連續射出 4 支高速竹籤，中距離壓制力強。',
+    '連續射出 4 支高速竹籤，遠距離壓制力強。',
     '在前方地面設下熱油陷阱，生效後對手踩到會暈眩。',
     '往前扇出大範圍熱浪，把對手大幅推開拉開距離。',
-    '舉起鐵板獲得 2 秒護盾，期間受到的傷害剩約三成。',
+    '舉起鐵板獲得 2 秒護盾，期間傷害剩約三成且不會硬直或倒地（無法擋抓投）。',
     '起手慢但在中距離引爆高威力衝擊，炸中直接擊倒。',
   ],
   // 3: 閃閃（電工）
@@ -63,8 +45,8 @@ const MOVE_DESCRIPTIONS: Readonly<Record<CharacterId, readonly [string, string, 
     '近距離放出電流，打中會讓對手麻痺暈眩。',
     '在前方放置持續較久的電擊線圈，踩中會長時間暈眩。',
     '瞬間往前閃現一大段距離，現身瞬間會攻擊身旁對手。',
-    '射出極快的高壓電流，射程偏中距，命中直接擊倒。',
-    '張開 1.5 秒絕緣護罩，期間受到的傷害剩約兩成。',
+    '射出極快的遠距離高壓電流，命中直接擊倒。',
+    '張開 1.5 秒絕緣護罩，期間傷害剩約兩成且不會硬直或倒地（無法擋抓投）。',
     '在遠方落下一道高威力落雷，起手慢但打中直接擊倒。',
   ],
   // 4: 青禾（園藝師）
@@ -78,12 +60,12 @@ const MOVE_DESCRIPTIONS: Readonly<Record<CharacterId, readonly [string, string, 
   ],
   // 5: 深藍（潛水員）
   5: [
-    '遠距離拋出錨鍊，無視防禦把對手拉到身邊並擊倒。',
+    '遠距離拋出錨鍊，無視防禦與護盾把對手拉到身邊並擊倒。',
     '放出慢慢飄行的遠程大氣泡，碰到的對手會被困住暈眩。',
     '順著浪勢往前猛衝，撞到對手直接擊倒。',
     '潛入地下（起手時無敵）後從遠處竄出突襲，命中擊倒。',
     '射出高速高威力的強力水柱，命中把對手擊倒。',
-    '近身強力摔技，無視防禦且傷害極高，摔完直接擊倒。',
+    '近身強力摔技，無視防禦與護盾且傷害極高，摔完直接擊倒。',
   ],
 };
 
@@ -125,7 +107,7 @@ function renderGrowths(): void {
 
     const curve = document.createElement('div');
     curve.className = 'g-sub';
-    curve.textContent = CURVE_LABELS[g.curve];
+    curve.textContent = CURVE_DESC_LABELS[g.curve];
 
     item.append(name, bonus, curve);
     grid.appendChild(item);

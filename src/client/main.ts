@@ -13,6 +13,7 @@ import type { Input, MatchState } from '../sim/index.ts';
 import type { BattleOutcome, FighterSource } from './fighterSource.ts';
 import { KeyboardInput } from './input.ts';
 import type { GameMode } from './input.ts';
+import { CURVE_SHORT_LABELS, KIND_LABELS } from './labels.ts';
 import { classifyQrPayload, downloadCanvasPng, renderQrToCanvas } from './qrRender.ts';
 import { createHitFxState, recordHitFx, renderMatch, tickHitFx } from './render.ts';
 import type { FeedbackSettings, HitFxState, RenderAssets } from './render.ts';
@@ -295,7 +296,7 @@ async function main(): Promise<void> {
     challengePreviewMoves.innerHTML = verified.fighter.moves
       .map((slot, idx) => {
         const sp = getSpecial(verified.fighter.characterId, slot);
-        return `<div><strong>${cmds[idx]}</strong> ${sp.name}（${sp.kind}，冷卻 ${sp.cooldownSec}s）</div>`;
+        return `<div><strong>${cmds[idx]}</strong> ${sp.name}（${KIND_LABELS[sp.kind]}，冷卻 ${sp.cooldownSec}s）</div>`;
       })
       .join('');
 
@@ -345,7 +346,7 @@ async function main(): Promise<void> {
 
     drawFighterThumb(detailPreview, f, 1.5);
     detailName.textContent = `${ch.name} Lv.${f.level}`;
-    detailMeta.textContent = `定位：${ch.role} ｜ 配色 #${f.paletteId} ｜ 成長：${gr.name} (${gr.curve}, +${gr.bonus.hp}%/+${gr.bonus.atk}%/+${gr.bonus.def}%)`;
+    detailMeta.textContent = `定位：${ch.role} ｜ 配色 #${f.paletteId} ｜ 成長：${gr.name} (${CURVE_SHORT_LABELS[gr.curve]}, +${gr.bonus.hp}%/+${gr.bonus.atk}%/+${gr.bonus.def}%)`;
     detailStats.textContent = `HP ${st.hp} / ATK ${st.atk} / DEF ${st.def}`;
     if (f.level >= MAX_LEVEL) {
       detailXpText.textContent = '已達最高等級 Lv.30';
@@ -359,7 +360,7 @@ async function main(): Promise<void> {
     detailMoves.innerHTML = f.moves
       .map((slot, idx) => {
         const sp = getSpecial(f.characterId, slot);
-        return `<div><strong>${cmds[idx]}</strong> ${sp.name}（${sp.kind}，冷卻 ${sp.cooldownSec}s）</div>`;
+        return `<div><strong>${cmds[idx]}</strong> ${sp.name}（${KIND_LABELS[sp.kind]}，冷卻 ${sp.cooldownSec}s）</div>`;
       })
       .join('');
   }

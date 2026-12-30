@@ -10,7 +10,7 @@
         margin: 0;
         padding: 0;
         max-width: 100vw;
-        overflow-x: hidden;
+        overflow-x: clip;
         scroll-behavior: smooth;
       }
       body {
@@ -82,13 +82,16 @@
         font-size: 22px;
         line-height: 1.3;
       }
+      section[id] {
+        scroll-margin-top: 96px;
+      }
       h2 {
         margin: 0 0 10px;
         font-size: 18px;
         color: #93c5fd;
         border-bottom: 1px solid #2b354b;
         padding-bottom: 6px;
-        scroll-margin-top: 64px;
+        scroll-margin-top: 96px;
       }
       h3 {
         margin: 12px 0 6px;
@@ -178,7 +181,10 @@
         position: relative;
         width: 100%;
         max-width: 720px;
-        margin: 8px auto 0;
+        margin: 14px auto 18px;
+      }
+      .annotated-wrap a {
+        display: block;
       }
       .annotated-wrap img {
         width: 100%;
@@ -426,8 +432,10 @@
           <div class="step-box"><span class="step-num">3</span>切到對戰頁，點「<strong>開打！</strong>」馬上開打</div>
         </div>
         <figure class="shot-figure portrait">
-          <img src="./guide/home-sample.png" alt="收藏首頁與範例角色詳情畫面" loading="lazy" />
-          <figcaption>點「用範例角色直接開始」後，馬上就能看角色能力與三招特技並出戰</figcaption>
+          <a href="./guide/home-sample.png" target="_blank" rel="noopener">
+            <img src="./guide/home-sample.png" alt="範例角色詳情與出戰按鈕畫面" loading="lazy" />
+          </a>
+          <figcaption>點「用範例角色直接開始」後，馬上就能看角色能力與三招特技並出戰。圖中為示意角色，你拿到的範例角色可能不同（點圖可看原圖）。</figcaption>
         </figure>
       </section>
 
@@ -446,12 +454,14 @@
           <li>每天（台灣時間 00:00 後）第一次打開遊戲時，如果次數不足 3 次，會<strong>自動補到 3 次</strong>。</li>
           <li>只有取得「新角色」會扣 1 次；<strong>重掃已經擁有的 QRCode 不扣次</strong>，範例角色也完全免費。</li>
           <li>收藏上限為 <strong>100 名</strong>角色。</li>
-          <li>刪除角色後，再重掃同一個 QRCode <strong>不會再扣次</strong>，但等級會回到 Lv.1。（例外：透過搬家碼送走的角色，原帳號日後重掃同一個 QRCode 要<strong>重新扣 1 次</strong>。）</li>
+          <li>刪除角色後，再重掃同一個 QRCode <strong>不會再扣次</strong>，但等級會回到 Lv.1。<strong>例外（以下兩種情況重掃要重新扣 1 次）</strong>：(1) 透過搬家碼送走的角色，原帳號日後重掃同一個 QRCode；(2) 從搬家碼收到的角色，刪除後再重掃同一個 QRCode。</li>
         </ul>
 
         <figure class="shot-figure portrait">
-          <img src="./guide/scan-page.png" alt="掃描 QRCode 頁面" loading="lazy" />
-          <figcaption>掃描頁支援相機掃描、上傳圖片、免費範例 QR，也能貼上挑戰卡或搬家碼</figcaption>
+          <a href="./guide/scan-page.png" target="_blank" rel="noopener">
+            <img src="./guide/scan-page.png" alt="掃描 QRCode 頁面" loading="lazy" />
+          </a>
+          <figcaption>掃描頁支援相機掃描、上傳圖片、免費範例 QR，也能貼上挑戰卡或搬家碼（點圖可看原圖）</figcaption>
         </figure>
       </section>
 
@@ -467,23 +477,29 @@
         </ul>
 
         <div class="annotated-wrap">
-          <img src="./guide/battle-mobile.png" alt="手機橫向對戰畫面與按鈕位置標示" loading="lazy" />
-          <span class="callout-dot" style="left: 26%; top: 8%">1</span>
-          <span class="callout-dot" style="left: 44%; top: 9%">2</span>
-          <span class="callout-dot" style="left: 8%; top: 82%">3</span>
-          <span class="callout-dot" style="left: 88%; top: 66%">4</span>
-          <span class="callout-dot" style="left: 79%; top: 88%">5</span>
-          <span class="callout-dot" style="left: 86%; top: 88%">6</span>
-          <span class="callout-dot" style="left: 94%; top: 88%">7</span>
+          <a href="./guide/battle-mobile.png" target="_blank" rel="noopener">
+            <img src="./guide/battle-mobile.png" alt="手機橫向對戰畫面與按鈕位置標示" loading="lazy" />
+          </a>
+          <span class="callout-dot" style="left: 26%; top: 1%">1</span>
+          <span class="callout-dot" style="left: 74%; top: 1%">1</span>
+          <span class="callout-dot" style="left: 44%; top: 8%">2</span>
+          <span class="callout-dot" style="left: 56%; top: 18%">3</span>
+          <span class="callout-dot" style="left: 15%; top: 68%">4</span>
+          <span class="callout-dot" style="left: 88%; top: 58%">5</span>
+          <span class="callout-dot" style="left: 78.5%; top: 100%">6</span>
+          <span class="callout-dot" style="left: 86%; top: 100%">7</span>
+          <span class="callout-dot" style="left: 94.5%; top: 100%">8</span>
         </div>
+        <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-top: 2px">點圖可看原圖</p>
         <div class="callout-legend">
-          <div><span class="tag">1</span>雙方血條與角色等級</div>
-          <div><span class="tag">2</span>回合倒數計時（<span data-const="matchSeconds">90</span> 秒）</div>
-          <div><span class="tag">3</span>8 方向虛擬搖桿（推到底會跑）</div>
-          <div><span class="tag">4</span>3 顆特技鈕（顯示冷卻倒數）</div>
-          <div><span class="tag">5</span>防（擋下正面攻擊）</div>
-          <div><span class="tag">6</span>跳（跳躍／空中按攻）</div>
-          <div><span class="tag">7</span>攻（連按三段拳）</div>
+          <div><span class="tag">1</span>左右雙方血條與角色等級</div>
+          <div><span class="tag">2</span>每場倒數計時（<span data-const="matchSeconds">90</span> 秒）</div>
+          <div><span class="tag">3</span>退出對戰按鈕（← 退出）</div>
+          <div><span class="tag">4</span>8 方向虛擬搖桿（推到底會跑）</div>
+          <div><span class="tag">5</span>3 顆特技鈕（顯示冷卻倒數）</div>
+          <div><span class="tag">6</span>防（擋下正面攻擊）</div>
+          <div><span class="tag">7</span>跳（跳躍／空中按攻）</div>
+          <div><span class="tag">8</span>攻（連按三段拳）</div>
         </div>
 
         <h3>電腦鍵盤</h3>
@@ -493,6 +509,7 @@
             <br />1P：<strong>W A S D</strong> 移動，<strong>F</strong> 攻、<strong>G</strong> 跳、<strong>H</strong> 防。
             <br />2P：<strong>方向鍵</strong> 移動，<strong>J</strong> 攻、<strong>K</strong> 跳、<strong>L</strong> 防。
           </li>
+          <li><strong>奔跑</strong>：同一個左右方向鍵<strong>快速連按兩下</strong>就會奔跑（對 CPU 與本機雙人各自的方向鍵都適用）。</li>
           <li><strong>鍵盤出特技</strong>：按住「防」，再按「方向＋攻」：
             <br /><strong>前＋攻</strong> = 第 1 招、<strong>上＋攻</strong> = 第 2 招、<strong>下＋攻</strong> = 第 3 招（依照角色詳情頁的招式順序）。
           </li>
@@ -504,13 +521,13 @@
         <h2>4. 戰鬥規則</h2>
         <ul>
           <li><strong>三段連拳</strong>：連續按「攻」可打出三段拳，<strong>第三下會把對手擊倒</strong>。</li>
-          <li><strong>跑攻與跳攻</strong>：奔跑中按攻、或在空中按攻，打中對手都會<strong>直接擊倒</strong>。</li>
-          <li><strong>防禦</strong>：只能擋住來自<strong>正面</strong>的攻擊，擋下後傷害只剩原本的 <strong>1/5</strong>。</li>
-          <li><strong>連擊保護</strong>：連續被打中第 3 下時必定倒地，不會被連打到無法動彈。</li>
+          <li><strong>跑攻與跳攻</strong>：奔跑中按攻、或在空中按攻，打中對手都會<strong>直接擊倒</strong>（若對手成功防禦或開著護盾則不會倒）。</li>
+          <li><strong>防禦</strong>：只能擋住來自<strong>正面</strong>的攻擊，擋下後傷害只剩原本的 <strong>1/5</strong>。注意：範圍類特技（大槌落、爆米香、雷擊落、破土根、花粉霧、熱浪扇）是以<strong>招式落點中心</strong>來判斷前後；如果落點在你身後（例如你站得比落點更靠近對手），就算面向對手防禦也會吃全額傷害。</li>
+          <li><strong>護盾與抓投</strong>：護盾類特技（鐵板盾、絕緣護罩）生效期間不只大幅減傷，也<strong>不會硬直、不會倒地</strong>；而「抓投」類特技會<strong>無視防禦與護盾</strong>，看到對手一直防禦或開盾時很好用。</li>
+          <li><strong>連擊保護</strong>：同一招的多段攻擊（如百鍊連打、限時連踢）只算 1 下；<strong>連續被 3 個不同的出招打中</strong>時，第 3 下必定倒地，不會被連打到無法動彈。</li>
           <li><strong>無敵時間</strong>：被擊倒飛在空中、倒地與起身的過程中，對手打不到你。</li>
-          <li><strong>抓投破防</strong>：標示為「抓投」的特技會<strong>無視防禦</strong>，看到對手一直防禦時很好用。</li>
           <li><strong>上下縱深</strong>：場地有前後深淺，要先上下走位對齊對手才打得到。</li>
-          <li><strong>勝負判定</strong>：每回合 <strong><span data-const="matchSeconds">90</span> 秒</strong>，先讓對手血量歸零就贏；時間到則比較雙方<strong>剩餘血量比例</strong>，相同為平手。</li>
+          <li><strong>勝負判定</strong>：每場 <strong><span data-const="matchSeconds">90</span> 秒</strong>，先讓對手血量歸零就贏；時間到則比較雙方<strong>剩餘血量比例</strong>，相同為平手。</li>
         </ul>
       </section>
 
@@ -572,7 +589,7 @@
         <h2>8. 常見問題</h2>
         <div class="faq-item">
           <div class="faq-q">Q：換新手機怎麼把養好的角色帶過去？</div>
-          <div class="faq-a">在舊手機的角色詳情點「產生搬家碼 QR」，再到新手機的掃描頁掃描或貼上文字，就能把角色連同等級與經驗移過去。</div>
+          <div class="faq-a">在舊手機的角色詳情點「產生搬家碼 QR」，再到新手機的掃描頁掃描或貼上文字，就能把角色連同等級與經驗移過去。<strong>注意：搬家碼不是備份</strong>，24 小時就會過期，必須在另一台裝置<strong>兌換完成</strong>才算移過去；清除舊裝置瀏覽器資料前，請先確認已經兌換完成。</div>
         </div>
         <div class="faq-item">
           <div class="faq-q">Q：為什麼清除瀏覽器資料後角色都不見了？</div>
