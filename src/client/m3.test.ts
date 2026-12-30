@@ -14,7 +14,8 @@ import {
 } from './fighterSource.ts';
 import type { StorageLike } from './fighterSource.ts';
 import { classifyQrPayload } from './qrRender.ts';
-import { createHitFxState, recordHitFx } from './render.ts';
+import { MAX_BLOOD_DROPS, createHitFxState, recordHitFx } from './render.ts';
+import { loadFeedbackSettings, saveFeedbackSettings } from './settings.ts';
 import {
   CameraQrScanner,
   decodeQrBytesFromImageData,
@@ -492,5 +493,110 @@ describe('QR image decode -> Fighter end-to-end', () => {
       }
     }
     expect(firedAfterJab).toBe(true);
+  });
+
+  it('spawns directional pixel blood only on unblocked/unshielded hits, respects bloodFx toggle, and caps particles', () => {
+    const f = generateFighter(SAMPLE_QR_HASH, DEV_GEN_SECRET);
+    const prev = createMatch({
+      fighters: [
+        { fighter: f, level: 1 },
+        { fighter: f, level: 1 },
+      ],
+      seed: 4,
+    });
+    const unblockedNext = {
+      ...step(prev, [0, 0]),
+      fighters: [
+        prev.fighters[0],
+        { ...prev.fighters[1], hp: prev.fighters[1].hp - 40, action: 'hurt' as const },
+      ] as typeof prev.fighters,
+    };
+
+    // Unblocked hit with bloodFx on -> spawns blood drops
+    const fxBlood = createHitFxState();
+    recordHitFx(fxBlood, prev, unblockedNext, { screenShake: true, haptics: false, bloodFx: true });
+    expect(fxBlood.bloodDrops.length).toBeGreaterThan(0);
+
+    // bloodFx off -> zero blood drops
+    const fxNoBlood = createHitFxState();
+    recordHitFx(fxNoBlood, prev, unblockedNext, { screenShake: true, haptics: false, bloodFx: false });
+    expect(fxNoBlood.bloodDrops).toHaveLength(0);
+
+    // Blocked hit -> zero blood drops, spawns guardFlash instead
+    const blockedNext = {
+      ...step(prev, [0, 0]),
+      fighters: [
+        prev.fighters[0],
+        { ...prev.fighters[1], hp: prev.fighters[1].hp - 8, action: 'defend' as const },
+      ] as typeof prev.fighters,
+    };
+    const fxBlocked = createHitFxState();
+    recordHitFx(fxBlocked, prev, blockedNext, { screenShake: true, haptics: false, bloodFx: true });
+    expect(fxBlocked.bloodDrops).toHaveLength(0);
+    expect(fxBlocked.guardFlashes.length).toBeGreaterThan(0);
+
+    // Shielded hit -> zero blood drops
+    const prevShield = {
+      ...prev,
+      fighters: [
+        prev.fighters[0],
+        { ...prev.fighters[1], shieldTicks: 30, shieldReduce: 30 },
+      ] as typeof prev.fighters,
+    };
+    const shieldedNext = {
+      ...unblockedNext,
+      fighters: [
+        prev.fighters[0],
+        { ...prev.fighters[1], hp: prev.fighters[1].hp - 12, shieldTicks: 29, shieldReduce: 30 },
+      ] as typeof prev.fighters,
+    };
+    const fxShielded = createHitFxState();
+    recordHitFx(fxShielded, prevShield, shieldedNext, { screenShake: true, haptics: false, bloodFx: true });
+    expect(fxShielded.bloodDrops).toHaveLength(0);
+
+    // Particle cap holds under repeated heavy hits
+    const fxCapped = createHitFxState();
+    for (let i = 0; i < 20; i += 1) {
+      recordHitFx(fxCapped, prev, unblockedNext, { screenShake: false, haptics: false, bloodFx: true });
+    }
+    expect(fxCapped.bloodDrops.length).toBeLessThanOrEqual(MAX_BLOOD_DROPS);
+  });
+
+  it('persists feedback settings safely and falls back to defaults on corrupt or throwing storage', () => {
+    const map = new Map<string, string>();
+    const store: StorageLike = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => { map.set(k, v); },
+    };
+
+    saveFeedbackSettings({ screenShake: false, haptics: true, sfx: false, bloodFx: false }, store);
+    expect(loadFeedbackSettings(store)).toEqual({
+      screenShake: false,
+      haptics: true,
+      sfx: false,
+      bloodFx: false,
+    });
+
+    // Corrupt JSON never crashes
+    map.set('qrf:settings', '{bad-json');
+    expect(loadFeedbackSettings(store)).toEqual({
+      screenShake: true,
+      haptics: true,
+      sfx: true,
+      bloodFx: true,
+    });
+
+    // Throwing storage never crashes
+    const broken: StorageLike = {
+      getItem: () => { throw new Error('SecurityError'); },
+      setItem: () => { throw new Error('QuotaExceededError'); },
+    };
+    expect(() => saveFeedbackSettings({ screenShake: false, haptics: false, sfx: false, bloodFx: false }, broken)).not.toThrow();
+    expect(loadFeedbackSettings(broken)).toEqual({
+      screenShake: true,
+      haptics: true,
+      sfx: true,
+      bloodFx: true,
+    });
   });
 });

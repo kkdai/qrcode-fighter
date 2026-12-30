@@ -7,8 +7,8 @@ import { encodePng } from './png.ts';
 const FRAME_SIZE = 160;
 const AX = 80;
 const AY = 148;
-// 114px tall character * 0.72 = ~82px on 800x450 canvas (matches legacy 68px * 1.2 = 81.6px)
-const FORGE_RENDER_SCALE = 0.72;
+// 114px tall character * 0.83 = ~95px on 800x450 canvas (~1.15x enlarged for crisp mobile readability)
+const FORGE_RENDER_SCALE = 0.83;
 
 type Vec2 = readonly [number, number];
 type Expression = 'neutral' | 'fierce' | 'hurt' | 'ko';

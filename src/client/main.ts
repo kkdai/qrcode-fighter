@@ -10,6 +10,7 @@ import {
   step,
 } from '../sim/index.ts';
 import type { Input, MatchState } from '../sim/index.ts';
+import { SoundEngine, playBattleAudio } from './audio.ts';
 import type { BattleOutcome, FighterSource } from './fighterSource.ts';
 import { KeyboardInput } from './input.ts';
 import type { GameMode } from './input.ts';
@@ -24,6 +25,7 @@ import {
 } from './scanner.ts';
 import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
 import type { VerifiedChallengeCard } from './serverFighterSource.ts';
+import { loadFeedbackSettings, saveFeedbackSettings } from './settings.ts';
 import { getSheetRenderScale, loadCharacterSprite, loadEffects } from './sprites.ts';
 import { TouchInput } from './touch.ts';
 
@@ -173,6 +175,8 @@ async function main(): Promise<void> {
   const pickP2Wrap = document.getElementById('pick-p2-wrap') as HTMLElement;
   const pickP2 = document.getElementById('pick-p2') as HTMLSelectElement;
   const btnStartMatch = document.getElementById('btn-start-match') as HTMLButtonElement;
+  const optSfx = document.getElementById('opt-sfx') as HTMLInputElement;
+  const optBlood = document.getElementById('opt-blood') as HTMLInputElement;
   const optShake = document.getElementById('opt-shake') as HTMLInputElement;
   const optVibrate = document.getElementById('opt-vibrate') as HTMLInputElement;
   const battleSetupMsg = document.getElementById('battle-setup-msg') as HTMLElement;
@@ -202,10 +206,25 @@ async function main(): Promise<void> {
 
   let matchState: MatchState | null = null;
   let hitFx: HitFxState = createHitFxState();
-  const feedbackSettings: FeedbackSettings = {
-    screenShake: true,
-    haptics: true,
+  const feedbackSettings: FeedbackSettings = loadFeedbackSettings();
+  const sound = new SoundEngine();
+  sound.setEnabled(feedbackSettings.sfx ?? true);
+  optSfx.checked = feedbackSettings.sfx ?? true;
+  optBlood.checked = feedbackSettings.bloodFx ?? true;
+  optShake.checked = feedbackSettings.screenShake;
+  optVibrate.checked = feedbackSettings.haptics;
+
+  const unlockAudioOnce = (): void => {
+    sound.unlock();
   };
+  window.addEventListener('pointerdown', unlockAudioOnce, { once: true, passive: true });
+  window.addEventListener('touchstart', unlockAudioOnce, { once: true, passive: true });
+  window.addEventListener('keydown', unlockAudioOnce, { once: true, passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      sound.suspend();
+    }
+  });
   let activeMode: GameMode = 'cpu';
   let activeP1Id: string | null = null;
   let activeServerMatchId: string | null = null;
@@ -321,6 +340,7 @@ async function main(): Promise<void> {
     }
     if (next !== 'battle') {
       setInBattleClass(false);
+      sound.suspend();
     }
     activeView = next;
     for (const id of ['home', 'scan', 'battle'] as ViewId[]) {
@@ -603,6 +623,8 @@ async function main(): Promise<void> {
     arenaWrap.style.display = 'flex';
     setInBattleClass(true);
     hitFx = createHitFxState();
+    sound.unlock();
+    sound.play('matchStart');
     matchState = createMatch({
       fighters: [p1Config, p2Config],
       seed,
@@ -714,12 +736,18 @@ async function main(): Promise<void> {
   btnSampleStart.addEventListener('click', () => void handleScannedHash(SAMPLE_QR_HASH));
   btnScanSample.addEventListener('click', () => void handleScannedHash(SAMPLE_QR_HASH));
 
-  optShake.addEventListener('change', () => {
+  const syncSettings = (): void => {
+    feedbackSettings.sfx = optSfx.checked;
+    feedbackSettings.bloodFx = optBlood.checked;
     feedbackSettings.screenShake = optShake.checked;
-  });
-  optVibrate.addEventListener('change', () => {
     feedbackSettings.haptics = optVibrate.checked;
-  });
+    sound.setEnabled(optSfx.checked);
+    saveFeedbackSettings(feedbackSettings);
+  };
+  optSfx.addEventListener('change', syncSettings);
+  optBlood.addEventListener('change', syncSettings);
+  optShake.addEventListener('change', syncSettings);
+  optVibrate.addEventListener('change', syncSettings);
 
   detailBattleBtn.addEventListener('click', () => {
     switchView('battle');
@@ -820,6 +848,7 @@ async function main(): Promise<void> {
     matchState = null;
     arenaWrap.style.display = 'none';
     setInBattleClass(false);
+    sound.suspend();
   });
 
   btnStartCam.addEventListener('click', async () => {
@@ -939,6 +968,7 @@ async function main(): Promise<void> {
             const prevState = matchState;
             matchState = step(matchState, [inA, inB]);
             recordHitFx(hitFx, prevState, matchState, feedbackSettings);
+            playBattleAudio(sound, prevState, matchState);
             if (matchState.winner !== null) {
               void settleBattleIfNeeded(matchState);
             }

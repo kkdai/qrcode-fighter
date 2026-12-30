@@ -104,23 +104,53 @@ export type DustPuff = {
   maxLife: number;
 };
 
+export type BloodDrop = {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  life: number;
+};
+
+export type BloodStain = {
+  x: number;
+  z: number;
+  rx: number;
+  ry: number;
+  life: number;
+  maxLife: number;
+};
+
+export const MAX_BLOOD_DROPS = 90;
+export const MAX_BLOOD_STAINS = 60;
+
 export type HitFxState = {
   flashTicks: [number, number];
   sparks: HitSpark[];
   bursts: HitBurst[];
   guardFlashes: GuardFlash[];
   dustPuffs: DustPuff[];
+  bloodDrops: BloodDrop[];
+  bloodStains: BloodStain[];
   damageNumbers: DamageNumber[];
   shakeTicks: number;
   shakeMag: number;
   screenFlashTicks: number;
   screenFlashMax: number;
   hitstopFrames: number;
+  camX: number;
+  camY: number;
+  camZoom: number;
 };
 
 export type FeedbackSettings = {
   screenShake: boolean;
   haptics: boolean;
+  sfx?: boolean;
+  bloodFx?: boolean;
 };
 
 export function createHitFxState(): HitFxState {
@@ -130,12 +160,17 @@ export function createHitFxState(): HitFxState {
     bursts: [],
     guardFlashes: [],
     dustPuffs: [],
+    bloodDrops: [],
+    bloodStains: [],
     damageNumbers: [],
     shakeTicks: 0,
     shakeMag: 0,
     screenFlashTicks: 0,
     screenFlashMax: 1,
     hitstopFrames: 0,
+    camX: CANVAS_W / 2,
+    camY: CANVAS_H / 2,
+    camZoom: 1.12,
   };
 }
 
@@ -283,6 +318,49 @@ export function recordHitFx(
           color: s % 3 === 0 ? '#ffffff' : s % 2 === 0 ? '#fde047' : '#fb923c',
         });
       }
+
+      // Pixel-art directional blood splatter (unblocked & unshielded hits only, respects bloodFx toggle)
+      const shielded = pF.shieldTicks > 0 || nF.shieldTicks > 0;
+      if ((settings.bloodFx ?? true) && !shielded) {
+        const opp = next.fighters[idx === 0 ? 1 : 0];
+        const sprayDir = nF.x >= opp.x ? 1 : -1;
+        const dropCount = heavy ? 18 : 9;
+        const bloodColors = ['#ef4444', '#dc2626', '#f87171'] as const;
+        for (let b = 0; b < dropCount; b += 1) {
+          const seed = (next.tick * 17 + b * 31 + idx * 11) % 100;
+          const speedX = (heavy ? 420 : 280) + (seed % 340);
+          const speedY = (heavy ? 320 : 220) + ((seed * 7) % 300);
+          fx.bloodDrops.push({
+            x: nF.x + sprayDir * (1400 + (seed % 900)),
+            y: nF.y + 3400 + ((seed * 13) % 2400),
+            z: nF.z + ((seed % 5) - 2) * 240,
+            vx: Math.round(sprayDir * speedX),
+            vy: Math.round(speedY),
+            size: heavy ? (b % 3 === 0 ? 8 : 6) : b % 2 === 0 ? 6 : 4,
+            color: bloodColors[b % bloodColors.length]!,
+            life: 52,
+          });
+        }
+        // Immediate small splash onto pavement directly behind target on heavy hits
+        if (heavy) {
+          for (let g = 0; g < 3; g += 1) {
+            fx.bloodStains.push({
+              x: nF.x + sprayDir * (2200 + g * 1300),
+              z: nF.z + (g - 1) * 350,
+              rx: 9 + (g % 2) * 3,
+              ry: 3.5 + (g % 2),
+              life: 110,
+              maxLife: 110,
+            });
+          }
+          if (fx.bloodStains.length > MAX_BLOOD_STAINS) {
+            fx.bloodStains.splice(0, fx.bloodStains.length - MAX_BLOOD_STAINS);
+          }
+        }
+        if (fx.bloodDrops.length > MAX_BLOOD_DROPS) {
+          fx.bloodDrops.splice(0, fx.bloodDrops.length - MAX_BLOOD_DROPS);
+        }
+      }
     }
 
     // Haptic vibration (gracefully ignored if unsupported or disabled)
@@ -348,6 +426,34 @@ export function tickHitFx(fx: HitFxState): void {
     d.life -= 1;
     if (d.life <= 0) fx.dustPuffs.splice(i, 1);
   }
+  for (let i = fx.bloodDrops.length - 1; i >= 0; i -= 1) {
+    const bd = fx.bloodDrops[i]!;
+    bd.x += bd.vx;
+    bd.y += bd.vy;
+    bd.vy -= 36;
+    bd.life -= 1;
+    if (bd.y <= 0) {
+      fx.bloodStains.push({
+        x: bd.x,
+        z: bd.z,
+        rx: bd.size + 3.5,
+        ry: Math.max(2.5, bd.size * 0.6),
+        life: 110,
+        maxLife: 110,
+      });
+      if (fx.bloodStains.length > MAX_BLOOD_STAINS) {
+        fx.bloodStains.splice(0, fx.bloodStains.length - MAX_BLOOD_STAINS);
+      }
+      fx.bloodDrops.splice(i, 1);
+    } else if (bd.life <= 0) {
+      fx.bloodDrops.splice(i, 1);
+    }
+  }
+  for (let i = fx.bloodStains.length - 1; i >= 0; i -= 1) {
+    const st = fx.bloodStains[i]!;
+    st.life -= 1;
+    if (st.life <= 0) fx.bloodStains.splice(i, 1);
+  }
   for (let i = fx.damageNumbers.length - 1; i >= 0; i -= 1) {
     const dn = fx.damageNumbers[i]!;
     dn.y += dn.vy;
@@ -379,12 +485,12 @@ function drawTraps(ctx: CanvasRenderingContext2D, state: MatchState, effects: Lo
       const name = resolveTrapSpriteName(tr.characterId);
       const rect = effects.meta.items[name];
       if (rect) {
-        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, sx - 20, groundY - 26, 40, 40);
+        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, sx - 23, groundY - 30, 46, 46);
       }
     } else {
       ctx.fillStyle = tr.armRemaining > 0 ? '#94a3b8' : '#f97316';
       ctx.beginPath();
-      ctx.ellipse(sx, groundY, 20, 8, 0, 0, Math.PI * 2);
+      ctx.ellipse(sx, groundY, 23, 9, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -401,12 +507,12 @@ function drawProjectiles(ctx: CanvasRenderingContext2D, state: MatchState, effec
       const name = resolveProjectileSpriteName(p.characterId, p.slot);
       const rect = effects.meta.items[name];
       if (rect) {
-        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, -18, -18, 36, 36);
+        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, -21, -21, 42, 42);
       }
     } else {
       ctx.fillStyle = '#fbbf24';
       ctx.beginPath();
-      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -425,11 +531,11 @@ function drawFighter(
   const bodyH = CHAR_HEIGHT / UNIT_PER_PX;
   const spec = ACTIONS[f.action];
 
-  // Ground shadow
+  // Ground shadow (scaled 1.15x to match enlarged fighters)
   const shadowScale = Math.max(0.4, 1 - f.y / 25000);
   ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
   ctx.beginPath();
-  ctx.ellipse(sx, groundY, 24 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.ellipse(sx, groundY, 28 * shadowScale, 9 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.save();
@@ -486,17 +592,16 @@ function drawFighter(
   }
   ctx.restore();
 
-  const actionDisplay =
-    f.action === 'special' && f.specialSlot !== null
-      ? getSpecial(f.characterId, f.specialSlot).name
-      : f.action;
-  const labelText = `${label} · ${actionDisplay}`;
-  const labelX = Math.max(48, Math.min(CANVAS_W - 48, sx));
-  const labelY = sy - bodyH - 12 + labelOffsetY;
-  ctx.font = 'bold 12px system-ui, sans-serif';
+  // Compact 1P / 2P tag only (no debug action names)
+  const labelX = Math.max(28, Math.min(CANVAS_W - 28, sx));
+  const labelY = sy - bodyH * 1.16 - 10 + labelOffsetY;
+  ctx.font = '800 11px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillText(labelText, labelX, labelY);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+  ctx.strokeText(label, labelX, labelY);
+  ctx.fillStyle = label === '1P' ? '#86efac' : '#93c5fd';
+  ctx.fillText(label, labelX, labelY);
 }
 
 function drawStarburst(
@@ -522,6 +627,21 @@ function drawStarburst(
 }
 
 function drawDustPuffs(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
+  // Ground blood stains (dark rim + crimson pixel puddle lingering on pavement before fading)
+  for (const st of fx.bloodStains) {
+    const { sx, groundY } = worldToScreen(st.x, 0, st.z);
+    const alpha = Math.min(0.88, (st.life / st.maxLife) * 1.2);
+    const rx = Math.round(st.rx);
+    const ry = Math.round(st.ry);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#450a0a';
+    ctx.fillRect(Math.round(sx - rx - 1), Math.round(groundY - ry - 1), rx * 2 + 2, ry * 2 + 2);
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(Math.round(sx - rx), Math.round(groundY - ry), rx * 2, ry * 2);
+    ctx.restore();
+  }
+
   for (const d of fx.dustPuffs) {
     const { sx, sy } = worldToScreen(d.x, d.y, d.z);
     const t = d.life / d.maxLife;
@@ -609,7 +729,7 @@ function drawHitFx(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
     ctx.restore();
   }
 
-  // 3. Directional Spark Particles
+  // 3. Directional Spark Particles & Pixel Blood Droplets
   for (const sp of fx.sparks) {
     const { sx, sy } = worldToScreen(sp.x, sp.y, sp.z);
     ctx.save();
@@ -619,6 +739,21 @@ function drawHitFx(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
     ctx.arc(sx, sy, 3.8, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
+  }
+  for (const bd of fx.bloodDrops) {
+    const { sx, sy } = worldToScreen(bd.x, bd.y, bd.z);
+    const half = Math.floor(bd.size / 2);
+    const px = Math.round(sx - half);
+    const py = Math.round(sy - half);
+    // Crisp dark border so blood pops clearly even over red clothing
+    ctx.fillStyle = '#450a0a';
+    ctx.fillRect(px - 1, py - 1, bd.size + 2, bd.size + 2);
+    ctx.fillStyle = bd.color;
+    ctx.fillRect(px, py, bd.size, bd.size);
+    if (bd.size >= 6) {
+      ctx.fillStyle = '#fecaca';
+      ctx.fillRect(px + 1, py + 1, 2, 2);
+    }
   }
 
   // 4. Bouncing Damage Numbers
@@ -682,6 +817,18 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
   ctx.lineWidth = 2;
   ctx.strokeRect(24, barY, barW, barH);
 
+  // Semi-transparent dark backplates behind 1P & 2P name + special cooldowns so text stays crisp when zoomed in
+  const plateW = 246;
+  const plateH = 70;
+  const plateY = barY + barH + 4;
+  ctx.fillStyle = 'rgba(11, 16, 28, 0.72)';
+  ctx.fillRect(18, plateY, plateW, plateH);
+  ctx.fillRect(CANVAS_W - 18 - plateW, plateY, plateW, plateH);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(18.5, plateY + 0.5, plateW - 1, plateH - 1);
+  ctx.strokeRect(CANVAS_W - 18 - plateW + 0.5, plateY + 0.5, plateW - 1, plateH - 1);
+
   ctx.font = 'bold 13px system-ui, sans-serif';
   ctx.fillStyle = '#f8fafc';
   ctx.textAlign = 'left';
@@ -696,8 +843,11 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
   ctx.fillStyle = ratioB > 0.25 ? '#3b82f6' : '#ef4444';
   ctx.fillRect(rightBarX + (barW - fillB), barY, fillB, barH);
   ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 2;
   ctx.strokeRect(rightBarX, barY, barW, barH);
 
+  ctx.font = 'bold 13px system-ui, sans-serif';
+  ctx.fillStyle = '#f8fafc';
   ctx.textAlign = 'right';
   ctx.fillText(`2P ${charB.name} Lv.${fB.level} (${fB.hp}/${fB.maxHp})`, CANVAS_W - 24, barY + 38);
   drawSpecialCooldowns(ctx, fB, CANVAS_W - 24, true);
@@ -734,17 +884,66 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
   }
 }
 
+function updateCamera(fx: HitFxState, state: MatchState): void {
+  const fA = state.fighters[0];
+  const fB = state.fighters[1];
+  const posA = worldToScreen(fA.x, fA.y, fA.z);
+  const posB = worldToScreen(fB.x, fB.y, fB.z);
+
+  // Horizontal span needed (both fighters + generous weapon/knockback margin)
+  const spanX = Math.abs(posA.sx - posB.sx) + 300;
+  const zoomX = Math.min(1.3, Math.max(1.0, CANVAS_W / spanX));
+
+  // Vertical span needed (keep heads cleanly below HUD cooldowns and feet inside stage)
+  const minHeadY = Math.min(posA.sy, posB.sy) - 108;
+  const maxFootY = Math.max(posA.groundY, posB.groundY) + 18;
+  const spanY = Math.max(250, maxFootY - Math.min(minHeadY, 155)) + 95;
+  const zoomY = Math.min(1.3, Math.max(1.0, CANVAS_H / spanY));
+
+  const targetZoom = Math.min(zoomX, zoomY);
+  fx.camZoom += (targetZoom - fx.camZoom) * 0.12;
+  const zoom = Math.max(1.0, Math.min(1.3, fx.camZoom));
+
+  const halfW = CANVAS_W / (2 * zoom);
+  const halfH = CANVAS_H / (2 * zoom);
+
+  const rawCamX = (posA.sx + posB.sx) / 2;
+  const targetCamX = Math.max(halfW, Math.min(CANVAS_W - halfW, rawCamX));
+
+  // Ground-anchored vertical framing: keeps fighters centered in open street between HUD and bottom buttons
+  const midGroundY = (posA.groundY + posB.groundY) / 2;
+  const highestAir = Math.max(fA.y, fB.y) / UNIT_PER_PX;
+  const rawCamY = midGroundY - 62 - highestAir * 0.35;
+  const targetCamY = Math.max(halfH, Math.min(CANVAS_H - halfH, rawCamY));
+
+  fx.camX += (targetCamX - fx.camX) * 0.14;
+  fx.camY += (targetCamY - fx.camY) * 0.14;
+  // Re-clamp after lerp so zoomed stage NEVER exposes blank edges
+  fx.camX = Math.max(halfW, Math.min(CANVAS_W - halfW, fx.camX));
+  fx.camY = Math.max(halfH, Math.min(CANVAS_H - halfH, fx.camY));
+}
+
 export function renderMatch(
   ctx: CanvasRenderingContext2D,
   state: MatchState,
   assets: RenderAssets,
   fx?: HitFxState,
 ): void {
+  if (fx) {
+    updateCamera(fx, state);
+  }
+
   ctx.save();
   if (fx && fx.shakeTicks > 0) {
-    const ox = ((fx.shakeTicks % 2 === 0 ? 1 : -1) * fx.shakeMag);
-    const oy = ((fx.shakeTicks % 3 === 0 ? -1 : 1) * Math.ceil(fx.shakeMag * 0.6));
+    const ox = (fx.shakeTicks % 2 === 0 ? 1 : -1) * fx.shakeMag;
+    const oy = (fx.shakeTicks % 3 === 0 ? -1 : 1) * Math.ceil(fx.shakeMag * 0.6);
     ctx.translate(ox, oy);
+  }
+
+  if (fx && fx.camZoom > 1.001) {
+    ctx.translate(CANVAS_W / 2, CANVAS_H / 2);
+    ctx.scale(fx.camZoom, fx.camZoom);
+    ctx.translate(-fx.camX, -fx.camY);
   }
 
   drawNightMarketStage(ctx, state.tick);
