@@ -101,7 +101,7 @@ describe('replay determinism and golden hash', () => {
     const h1 = hashState(m1);
     const h2 = hashState(m2);
     expect(h1).toBe(h2);
-    expect(h1).toBe('76c94afebae4fc5092a70807e5c10546');
+    expect(h1).toBe('c9da5c10395317ceac4e9e0a81b5f46b');
 
     // Verify JSON serializability
     expect(JSON.parse(JSON.stringify(m1))).toEqual(m1);

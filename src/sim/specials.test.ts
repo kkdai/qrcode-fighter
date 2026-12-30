@@ -375,3 +375,272 @@ describe('specials replay determinism, mirror symmetry, and CPU usage', () => {
     expect(specialCount).toBeGreaterThan(0);
   });
 });
+
+describe('M2 combat edge-case rules (from COMBAT.md)', () => {
+  it('cancels same-tick mutual grab symmetrically (both return to idle, positions unchanged)', () => {
+    // Both Tide with slot 5 (漩渦摔, startup 8, range 6500) at equipped index 2 (down)
+    const tide = makeFighter(5, [0, 1, 5]);
+    let state = createMatch({
+      fighters: [
+        { fighter: tide, level: 1 },
+        { fighter: tide, level: 1 },
+      ],
+      seed: 1,
+    });
+    state = {
+      ...state,
+      fighters: [
+        { ...state.fighters[0], x: 37500, facing: 1 },
+        { ...state.fighters[1], x: 42500, facing: -1 },
+      ],
+    };
+
+    const cmd = INPUT_DEFEND | INPUT_DOWN | INPUT_ATTACK;
+    state = step(state, [cmd, cmd]);
+    for (let i = 0; i < 8; i += 1) {
+      state = step(state, [0, 0]);
+    }
+    // On tick 8 (startup), both grabs connect simultaneously -> cancel to idle, positions unchanged
+    expect(state.fighters[0].action).toBe('idle');
+    expect(state.fighters[1].action).toBe('idle');
+    expect(state.fighters[0].x).toBe(37500);
+    expect(state.fighters[1].x).toBe(42500);
+    expect(state.fighters[0].hp).toBe(1000);
+    expect(state.fighters[1].hp).toBe(1000);
+  });
+
+  it('keeps knockdown when knockdown melee and non-knockdown projectile hit on the same tick', () => {
+    const forge = makeFighter(0, [0, 1, 2]);
+    let state = createMatch({
+      fighters: [
+        { fighter: forge, level: 1 },
+        { fighter: forge, level: 1 },
+      ],
+      seed: 1,
+    });
+    // Set A at tick 11 of 鐵砧拳 (slot 0, startup 12, power 110, down) and a 火星 projectile hitting B on the exact next tick
+    state = {
+      ...state,
+      fighters: [
+        {
+          ...state.fighters[0],
+          x: 35000,
+          facing: 1,
+          action: 'special',
+          specialSlot: 0,
+          actionTick: 11,
+          specialSegmentHit: -1,
+          attackSeq: 2,
+        },
+        { ...state.fighters[1], x: 40000, facing: -1 },
+      ],
+      projectiles: [
+        {
+          owner: 0,
+          castId: 1,
+          characterId: 0,
+          slot: 1,
+          x: 39300,
+          y: 3000,
+          z: 10000,
+          vx: 700,
+          facing: 1,
+          life: 10,
+          zHalf: 2500,
+          power: 25,
+          atk: 100,
+          effect: { type: 'hit' },
+        },
+      ],
+    };
+
+    state = step(state, [0, 0]);
+    // Both 鐵砧拳 (110) and 火星 (25) deal damage (total 135), and knockdown ('fall') is NOT overwritten to 'hurt'
+    expect(state.fighters[1].hp).toBe(1000 - 110 - 25);
+    expect(state.fighters[1].action).toBe('fall');
+  });
+
+  it('clears all projectiles and traps when match winner is decided', () => {
+    const ember = makeFighter(2, [0, 2, 3]);
+    let state = createMatch({
+      fighters: [
+        { fighter: ember, level: 1 },
+        { fighter: ember, level: 1 },
+      ],
+      seed: 1,
+    });
+    state = {
+      ...state,
+      fighters: [
+        { ...state.fighters[0], x: 35000, facing: 1, action: 'jab1', actionTick: 3, hasHit: false },
+        { ...state.fighters[1], x: 40000, facing: -1, hp: 10 },
+      ],
+      projectiles: [
+        {
+          owner: 0,
+          castId: 1,
+          characterId: 2,
+          slot: 0,
+          x: 20000,
+          y: 3000,
+          z: 10000,
+          vx: 600,
+          facing: 1,
+          life: 50,
+          zHalf: 1800,
+          power: 70,
+          atk: 100,
+          effect: { type: 'down' },
+        },
+      ],
+      traps: [
+        {
+          owner: 1,
+          castId: 1,
+          characterId: 2,
+          slot: 2,
+          x: 60000,
+          z: 10000,
+          facing: -1,
+          armRemaining: 0,
+          life: 200,
+          rx: 3000,
+          rz: 2000,
+          power: 60,
+          atk: 100,
+          effect: { type: 'stun', ticks: 40 },
+        },
+      ],
+    };
+
+    state = step(state, [0, 0]);
+    expect(state.winner).toBe(0);
+    expect(state.projectiles).toEqual([]);
+    expect(state.traps).toEqual([]);
+  });
+
+  it('only checks teleport hit on the exact appearance tick (t === startup)', () => {
+    // Volt slot 2: 跳電瞬移 (startup 10, active 4, distance 20000, range 6000)
+    const volt = makeFighter(3, [0, 1, 2]);
+    let state = createMatch({
+      fighters: [
+        { fighter: volt, level: 1 },
+        { fighter: volt, level: 1 },
+      ],
+      seed: 1,
+    });
+    // Start A at 20000 (will teleport to 40000 on tick 10). Put B at 46200 (just outside range 6000 on tick 10),
+    // walking left so B enters range 6000 on tick 11 (which is still inside active=4, but NOT appearance tick!).
+    state = {
+      ...state,
+      fighters: [
+        { ...state.fighters[0], x: 20000, facing: 1 },
+        { ...state.fighters[1], x: 49200, facing: -1 },
+      ],
+    };
+
+    state = step(state, [INPUT_DEFEND | INPUT_DOWN | INPUT_ATTACK, 0]);
+    for (let i = 0; i < 10; i += 1) {
+      state = step(state, [0, INPUT_LEFT]); // B moves 3000 -> 46200 on tick 10 (dist 6200 > 6000)
+    }
+    expect(state.fighters[0].x).toBe(40000);
+    expect(state.fighters[1].x).toBe(46200);
+    expect(state.fighters[1].hp).toBe(1000); // missed on appearance tick
+
+    // Next 3 ticks (still within active window): B walks well inside range 6000, must NOT be hit
+    for (let i = 0; i < 3; i += 1) {
+      state = step(state, [0, INPUT_LEFT]);
+    }
+    expect(state.fighters[1].x).toBe(45300); // dist 5300 <= 6000
+    expect(state.fighters[1].hp).toBe(1000); // teleport did NOT hit after appearance tick
+  });
+
+  it('counts a multi-hit special or projectile burst as 1 combo hit so all segments land on stationary target', () => {
+    // 1) Forge slot 5: 百鍊連打 (5 hits, power 22 each -> 110 total)
+    const forge = makeFighter(0, [0, 1, 5]);
+    let s1 = createMatch({
+      fighters: [
+        { fighter: forge, level: 1 },
+        { fighter: forge, level: 1 },
+      ],
+      seed: 1,
+    });
+    s1 = {
+      ...s1,
+      fighters: [
+        { ...s1.fighters[0], x: 35000, facing: 1 },
+        { ...s1.fighters[1], x: 40000, facing: -1 },
+      ],
+    };
+    s1 = step(s1, [INPUT_DEFEND | INPUT_DOWN | INPUT_ATTACK, 0]);
+    for (let i = 0; i < 65; i += 1) s1 = step(s1, [0, 0]);
+    expect(s1.fighters[1].hp).toBe(1000 - 22 * 5);
+
+    // 2) Chime slot 5: 限時連踢 (6 hits, power 18 each -> 108 total)
+    const chime = makeFighter(1, [0, 1, 5]);
+    let s2 = createMatch({
+      fighters: [
+        { fighter: chime, level: 1 },
+        { fighter: chime, level: 1 },
+      ],
+      seed: 1,
+    });
+    s2 = {
+      ...s2,
+      fighters: [
+        { ...s2.fighters[0], x: 35000, facing: 1 },
+        { ...s2.fighters[1], x: 40000, facing: -1 },
+      ],
+    };
+    s2 = step(s2, [INPUT_DEFEND | INPUT_DOWN | INPUT_ATTACK, 0]);
+    for (let i = 0; i < 70; i += 1) s2 = step(s2, [0, 0]);
+    expect(s2.fighters[1].hp).toBe(1000 - 18 * 6);
+
+    // 3) Ember slot 1: 竹籤連射 (4 projectiles, power 22 each -> 88 total)
+    const ember = makeFighter(2, [0, 1, 2]);
+    let s3 = createMatch({
+      fighters: [
+        { fighter: ember, level: 1 },
+        { fighter: ember, level: 1 },
+      ],
+      seed: 1,
+    });
+    s3 = {
+      ...s3,
+      fighters: [
+        { ...s3.fighters[0], x: 30000, facing: 1 },
+        { ...s3.fighters[1], x: 42000, facing: -1 },
+      ],
+    };
+    s3 = step(s3, [INPUT_DEFEND | INPUT_UP | INPUT_ATTACK, 0]);
+    for (let i = 0; i < 80; i += 1) s3 = step(s3, [0, 0]);
+    expect(s3.fighters[1].hp).toBe(1000 - 22 * 4);
+  });
+
+  it('stops multi-hit lunge in front of opponent so 二段跳踢 hits both segments at close range', () => {
+    // Chime slot 4: 二段跳踢 (lunge, startup 8, active 24, hits 2, power 40, speed 600, hopVy 700)
+    const chime = makeFighter(1, [0, 1, 4]);
+    let state = createMatch({
+      fighters: [
+        { fighter: chime, level: 1 },
+        { fighter: chime, level: 1 },
+      ],
+      seed: 1,
+    });
+    state = {
+      ...state,
+      fighters: [
+        { ...state.fighters[0], x: 35000, facing: 1 },
+        { ...state.fighters[1], x: 40000, facing: -1 },
+      ],
+    };
+
+    state = step(state, [INPUT_DEFEND | INPUT_DOWN | INPUT_ATTACK, 0]);
+    for (let i = 0; i < 50; i += 1) {
+      state = step(state, [0, 0]);
+      // Never passes through opponent at 40000
+      expect(state.fighters[0].x).toBeLessThanOrEqual(40000 - 3000);
+    }
+    expect(state.fighters[1].hp).toBe(1000 - 40 * 2);
+  });
+});

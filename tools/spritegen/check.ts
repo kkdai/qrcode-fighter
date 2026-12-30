@@ -53,6 +53,22 @@ function hasOpaquePixel(
   return false;
 }
 
+function touchesBorder(
+  rgba: Uint8Array,
+  sheetW: number,
+  rect: FrameRect,
+): string | null {
+  for (let x = 0; x < rect.w; x += 1) {
+    if (rgba[(rect.y * sheetW + (rect.x + x)) * 4 + 3]! > 0) return 'top';
+    if (rgba[((rect.y + rect.h - 1) * sheetW + (rect.x + x)) * 4 + 3]! > 0) return 'bottom';
+  }
+  for (let y = 0; y < rect.h; y += 1) {
+    if (rgba[((rect.y + y) * sheetW + rect.x) * 4 + 3]! > 0) return 'left';
+    if (rgba[((rect.y + y) * sheetW + (rect.x + rect.w - 1)) * 4 + 3]! > 0) return 'right';
+  }
+  return null;
+}
+
 const MIN_SPECIAL_DIFF_PIXELS = 120;
 
 function countDiffPixels(
@@ -114,6 +130,11 @@ function main(): void {
         totalFrames += 1;
         if (!hasOpaquePixel(rgba, width, height, rect)) {
           errors.push(`${code}.${actionName}[${idx}] is out-of-bounds or fully transparent`);
+        } else {
+          const edge = touchesBorder(rgba, width, rect);
+          if (edge !== null) {
+            errors.push(`${code}.${actionName}[${idx}] touches ${edge} border (clipped)`);
+          }
         }
       });
     }
@@ -147,6 +168,11 @@ function main(): void {
     for (const [name, rect] of Object.entries(fxMeta.items)) {
       if (!hasOpaquePixel(rgba, width, height, rect)) {
         errors.push(`effects.${name} is out-of-bounds or fully transparent`);
+      } else {
+        const edge = touchesBorder(rgba, width, rect);
+        if (edge !== null) {
+          errors.push(`effects.${name} touches ${edge} border (clipped)`);
+        }
       }
     }
   }

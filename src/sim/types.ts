@@ -89,6 +89,7 @@ export type ActionSpec = {
 
 export type ProjectileState = {
   owner: Side;
+  castId: number;
   characterId: CharacterId;
   slot: MoveSlot;
   x: number;
@@ -105,6 +106,7 @@ export type ProjectileState = {
 
 export type TrapState = {
   owner: Side;
+  castId: number;
   characterId: CharacterId;
   slot: MoveSlot;
   x: number;
@@ -139,6 +141,8 @@ export type FighterState = {
   actionTick: number;
   hurtDuration: number;
   comboHits: number;
+  lastHitCastId: number;
+  attackSeq: number;
   hasHit: boolean;
   usedAirAttack: boolean;
   prevInput: Input;

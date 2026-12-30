@@ -100,24 +100,24 @@ const COMMON_ANIMATIONS: Record<string, { duration: number; poses: Pose[] }> = {
     poses: [
       makePose({ shoulder: [-2, -45], frontHand: [4, -40], backHand: [-12, -38], propMode: 'windup' }),
       makePose({
-        shoulder: [6, -46], frontHand: [28, -44], backHand: [-10, -38], frontFoot: [13, 0], propMode: 'strike',
+        shoulder: [5, -46], frontHand: [22, -44], backHand: [-10, -38], frontFoot: [12, 0], propMode: 'strike',
         customDraw: (c, p) => {
-          c.fillEllipse(ANCHOR_X + p.frontHand[0] + 8, ANCHOR_Y + p.frontHand[1], 8, 4, KEY_COLORS.fxBright);
+          c.fillEllipse(ANCHOR_X + p.frontHand[0] + 6, ANCHOR_Y + p.frontHand[1], 7, 4, KEY_COLORS.fxBright);
         },
       }),
       makePose({ shoulder: [-3, -45], frontHand: [-6, -40], backHand: [6, -38], propMode: 'windup' }),
       makePose({
-        shoulder: [7, -45], frontHand: [-10, -38], backHand: [30, -42], frontFoot: [15, 0], propMode: 'strike',
+        shoulder: [6, -45], frontHand: [-10, -38], backHand: [24, -42], frontFoot: [14, 0], propMode: 'strike',
         customDraw: (c, p) => {
-          c.fillEllipse(ANCHOR_X + p.backHand[0] + 8, ANCHOR_Y + p.backHand[1], 9, 4, KEY_COLORS.fxBright);
+          c.fillEllipse(ANCHOR_X + p.backHand[0] + 6, ANCHOR_Y + p.backHand[1], 8, 4, KEY_COLORS.fxBright);
         },
       }),
       makePose({ hip: [-2, -21], shoulder: [-6, -42], head: [-5, -55], frontHand: [-14, -52], backHand: [-10, -34], propMode: 'windup' }),
       makePose({
-        hip: [4, -26], shoulder: [10, -49], head: [10, -62], frontHand: [30, -56], backHand: [-8, -36], frontFoot: [16, 0], propMode: 'strike',
+        hip: [4, -26], shoulder: [8, -49], head: [8, -62], frontHand: [24, -54], backHand: [-8, -36], frontFoot: [14, 0], propMode: 'strike',
         customDraw: (c, p) => {
-          c.fillEllipse(ANCHOR_X + p.frontHand[0] + 8, ANCHOR_Y + p.frontHand[1], 11, 7, KEY_COLORS.fxGlow);
-          c.fillEllipse(ANCHOR_X + p.frontHand[0] + 10, ANCHOR_Y + p.frontHand[1], 6, 4, KEY_COLORS.fxBright);
+          c.fillEllipse(ANCHOR_X + p.frontHand[0] + 7, ANCHOR_Y + p.frontHand[1], 9, 6, KEY_COLORS.fxGlow);
+          c.fillEllipse(ANCHOR_X + p.frontHand[0] + 8, ANCHOR_Y + p.frontHand[1], 5, 3, KEY_COLORS.fxBright);
         },
       }),
     ],
@@ -127,11 +127,11 @@ const COMMON_ANIMATIONS: Record<string, { duration: number; poses: Pose[] }> = {
     poses: [
       makePose({ hip: [0, -20], shoulder: [8, -39], head: [12, -50], frontHand: [-8, -34], backHand: [-14, -32], propMode: 'windup' }),
       makePose({
-        hip: [6, -24], shoulder: [16, -43], head: [20, -54], frontFoot: [16, -4], backFoot: [-18, -6], frontHand: [32, -40], backHand: [-10, -34], propMode: 'strike',
+        hip: [4, -24], shoulder: [12, -43], head: [16, -54], frontFoot: [14, -4], backFoot: [-16, -6], frontHand: [24, -40], backHand: [-10, -34], propMode: 'strike',
         customDraw: (c) => {
           c.fillRect(ANCHOR_X - 24, ANCHOR_Y - 50, 14, 3, KEY_COLORS.white);
           c.fillRect(ANCHOR_X - 28, ANCHOR_Y - 36, 16, 3, KEY_COLORS.white);
-          c.fillEllipse(ANCHOR_X + 36, ANCHOR_Y - 40, 8, 6, KEY_COLORS.fxBright);
+          c.fillEllipse(ANCHOR_X + 30, ANCHOR_Y - 40, 7, 5, KEY_COLORS.fxBright);
         },
       }),
       makePose({ hip: [3, -22], shoulder: [6, -43], head: [7, -56], frontFoot: [14, 0], backFoot: [-10, 0], frontHand: [18, -34], propMode: 'recover' }),
@@ -142,9 +142,9 @@ const COMMON_ANIMATIONS: Record<string, { duration: number; poses: Pose[] }> = {
     poses: [
       makePose({ hip: [0, -34], shoulder: [-4, -54], head: [-2, -66], frontFoot: [-6, -18], backFoot: [-12, -16], frontHand: [-8, -46], propMode: 'windup' }),
       makePose({
-        hip: [2, -32], shoulder: [-4, -52], head: [-2, -64], frontFoot: [30, -22], backFoot: [-12, -18], frontHand: [14, -48], propMode: 'strike',
+        hip: [2, -32], shoulder: [-4, -52], head: [-2, -64], frontFoot: [24, -22], backFoot: [-12, -18], frontHand: [12, -48], propMode: 'strike',
         customDraw: (c, p) => {
-          c.fillEllipse(ANCHOR_X + p.frontFoot[0] + 6, ANCHOR_Y + p.frontFoot[1], 10, 5, KEY_COLORS.fxBright);
+          c.fillEllipse(ANCHOR_X + p.frontFoot[0] + 6, ANCHOR_Y + p.frontFoot[1], 8, 4, KEY_COLORS.fxBright);
         },
       }),
       makePose({ hip: [0, -18], shoulder: [4, -38], head: [6, -50], frontFoot: [10, 0], backFoot: [-10, 0], frontHand: [12, -26], propMode: 'recover' }),
@@ -201,19 +201,19 @@ const COMMON_ANIMATIONS: Record<string, { duration: number; poses: Pose[] }> = {
     poses: [
       // Completely flat & limp, X-eyes, dizzy stars above head
       makePose({
-        hip: [2, -6], shoulder: [-16, -7], head: [-28, -9],
-        frontFoot: [28, -2], backFoot: [22, -5],
-        frontHand: [-6, -2], backHand: [-22, -15],
+        hip: [6, -12], shoulder: [-10, -13], head: [-20, -15],
+        frontFoot: [28, -8], backFoot: [22, -11],
+        frontHand: [-2, -8], backHand: [-14, -20],
         lying: true, koEyes: true, dizzyStars: true, hideDefaultProp: true,
       }),
       makePose({
-        hip: [2, -6], shoulder: [-16, -7], head: [-28, -9],
-        frontFoot: [28, -2], backFoot: [22, -5],
-        frontHand: [-6, -2], backHand: [-22, -15],
+        hip: [6, -12], shoulder: [-10, -13], head: [-20, -15],
+        frontFoot: [28, -8], backFoot: [22, -11],
+        frontHand: [-2, -8], backHand: [-14, -20],
         lying: true, koEyes: true, dizzyStars: true, hideDefaultProp: true,
         customDraw: (c) => {
-          c.fillCircle(ANCHOR_X - 24, ANCHOR_Y - 26, 2.5, KEY_COLORS.fxBright);
-          c.fillCircle(ANCHOR_X - 34, ANCHOR_Y - 23, 2, KEY_COLORS.fxBright);
+          c.fillCircle(ANCHOR_X - 16, ANCHOR_Y - 32, 2.5, KEY_COLORS.fxBright);
+          c.fillCircle(ANCHOR_X - 26, ANCHOR_Y - 29, 2, KEY_COLORS.fxBright);
         },
       }),
     ],
@@ -244,11 +244,11 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         shoulder: [6, -44], frontHand: [20, -38], backHand: [12, -36], propMode: 'strike',
         customDraw: (c) => {
-          c.fillCircle(ANCHOR_X + 28, ANCHOR_Y - 48, 4, KEY_COLORS.fxGlow);
-          c.fillCircle(ANCHOR_X + 36, ANCHOR_Y - 40, 3.5, KEY_COLORS.fxBright);
-          c.fillCircle(ANCHOR_X + 30, ANCHOR_Y - 30, 4, KEY_COLORS.fxGlow);
-          c.fillCircle(ANCHOR_X + 42, ANCHOR_Y - 52, 3, KEY_COLORS.fxBright);
-          c.fillCircle(ANCHOR_X + 43, ANCHOR_Y - 32, 3, KEY_COLORS.fxBright);
+          c.fillCircle(ANCHOR_X + 26, ANCHOR_Y - 48, 3.5, KEY_COLORS.fxGlow);
+          c.fillCircle(ANCHOR_X + 34, ANCHOR_Y - 40, 3.5, KEY_COLORS.fxBright);
+          c.fillCircle(ANCHOR_X + 28, ANCHOR_Y - 30, 3.5, KEY_COLORS.fxGlow);
+          c.fillCircle(ANCHOR_X + 39, ANCHOR_Y - 50, 3, KEY_COLORS.fxBright);
+          c.fillCircle(ANCHOR_X + 40, ANCHOR_Y - 32, 3, KEY_COLORS.fxBright);
         },
       }),
       makePose({ shoulder: [2, -45], frontHand: [14, -36] }),
@@ -291,10 +291,10 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         hip: [4, -17], shoulder: [12, -35], head: [14, -46], frontFoot: [16, 0], backFoot: [-14, 0], frontHand: [22, -16], backHand: [14, -18], hideDefaultProp: true,
         customDraw: (c) => {
-          c.drawCapsule(ANCHOR_X + 18, ANCHOR_Y - 18, ANCHOR_X + 34, ANCHOR_Y - 10, 2.5, KEY_COLORS.hairDark);
-          c.fillRect(ANCHOR_X + 24, ANCHOR_Y - 22, 22, 18, KEY_COLORS.metalLight);
-          c.fillEllipse(ANCHOR_X + 26, ANCHOR_Y - 4, 22, 5, KEY_COLORS.fxGlow);
-          c.fillEllipse(ANCHOR_X + 26, ANCHOR_Y - 5, 14, 3, KEY_COLORS.fxBright);
+          c.drawCapsule(ANCHOR_X + 16, ANCHOR_Y - 18, ANCHOR_X + 30, ANCHOR_Y - 10, 2.5, KEY_COLORS.hairDark);
+          c.fillRect(ANCHOR_X + 20, ANCHOR_Y - 22, 20, 16, KEY_COLORS.metalLight);
+          c.fillEllipse(ANCHOR_X + 22, ANCHOR_Y - 4, 20, 5, KEY_COLORS.fxGlow);
+          c.fillEllipse(ANCHOR_X + 22, ANCHOR_Y - 5, 13, 3, KEY_COLORS.fxBright);
         },
       }),
       makePose({ hip: [2, -20], shoulder: [6, -40], frontHand: [18, -24] }),
@@ -305,11 +305,11 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         hip: [4, -24], shoulder: [10, -46], frontFoot: [15, 0], frontHand: [28, -48], backHand: [22, -36], hideDefaultProp: true,
         customDraw: (c) => {
-          c.fillEllipse(ANCHOR_X + 34, ANCHOR_Y - 56, 8, 4, KEY_COLORS.fxBright);
-          c.fillEllipse(ANCHOR_X + 38, ANCHOR_Y - 44, 9, 4, KEY_COLORS.fxGlow);
-          c.fillEllipse(ANCHOR_X + 32, ANCHOR_Y - 32, 8, 4, KEY_COLORS.fxBright);
-          c.fillCircle(ANCHOR_X + 26, ANCHOR_Y - 56, 4, KEY_COLORS.skinLight);
-          c.fillCircle(ANCHOR_X + 28, ANCHOR_Y - 32, 4, KEY_COLORS.skinLight);
+          c.fillEllipse(ANCHOR_X + 30, ANCHOR_Y - 56, 7, 4, KEY_COLORS.fxBright);
+          c.fillEllipse(ANCHOR_X + 34, ANCHOR_Y - 44, 8, 4, KEY_COLORS.fxGlow);
+          c.fillEllipse(ANCHOR_X + 30, ANCHOR_Y - 32, 7, 4, KEY_COLORS.fxBright);
+          c.fillCircle(ANCHOR_X + 24, ANCHOR_Y - 56, 4, KEY_COLORS.skinLight);
+          c.fillCircle(ANCHOR_X + 26, ANCHOR_Y - 32, 4, KEY_COLORS.skinLight);
         },
       }),
       makePose({ hip: [1, -23], shoulder: [3, -45], frontHand: [16, -38] }),
@@ -446,9 +446,9 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
         hip: [3, -20], shoulder: [10, -40], frontFoot: [14, 0], frontHand: [22, -32], hideDefaultProp: true,
         customDraw: (c) => {
           // Tipped wok splashing golden oil puddle
-          c.fillEllipse(ANCHOR_X + 24, ANCHOR_Y - 34, 10, 6, KEY_COLORS.metalDark);
-          c.drawCapsule(ANCHOR_X + 28, ANCHOR_Y - 30, ANCHOR_X + 38, ANCHOR_Y - 6, 3.5, KEY_COLORS.fxGlow);
-          c.fillEllipse(ANCHOR_X + 34, ANCHOR_Y - 4, 12, 4, KEY_COLORS.fxBright);
+          c.fillEllipse(ANCHOR_X + 22, ANCHOR_Y - 34, 10, 6, KEY_COLORS.metalDark);
+          c.drawCapsule(ANCHOR_X + 26, ANCHOR_Y - 30, ANCHOR_X + 34, ANCHOR_Y - 6, 3.5, KEY_COLORS.fxGlow);
+          c.fillEllipse(ANCHOR_X + 30, ANCHOR_Y - 4, 11, 4, KEY_COLORS.fxBright);
         },
       }),
       makePose({ hip: [1, -23], shoulder: [3, -45], frontHand: [14, -34] }),
@@ -460,9 +460,9 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
         shoulder: [10, -45], frontFoot: [15, 0], frontHand: [26, -42], propMode: 'strike',
         customDraw: (c) => {
           // Wide heat wave arcs
-          c.fillEllipse(ANCHOR_X + 36, ANCHOR_Y - 54, 6, 12, KEY_COLORS.fxGlow);
-          c.fillEllipse(ANCHOR_X + 41, ANCHOR_Y - 38, 6, 14, KEY_COLORS.fxBright);
-          c.fillEllipse(ANCHOR_X + 34, ANCHOR_Y - 24, 6, 10, KEY_COLORS.fxGlow);
+          c.fillEllipse(ANCHOR_X + 32, ANCHOR_Y - 54, 5, 11, KEY_COLORS.fxGlow);
+          c.fillEllipse(ANCHOR_X + 37, ANCHOR_Y - 38, 5, 13, KEY_COLORS.fxBright);
+          c.fillEllipse(ANCHOR_X + 30, ANCHOR_Y - 24, 5, 10, KEY_COLORS.fxGlow);
         },
       }),
       makePose({ shoulder: [3, -45], frontHand: [16, -36] }),
@@ -505,9 +505,9 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         shoulder: [8, -46], frontFoot: [15, 0], frontHand: [26, -44],
         customDraw: (c) => {
-          c.drawCapsule(ANCHOR_X + 24, ANCHOR_Y - 44, ANCHOR_X + 34, ANCHOR_Y - 54, 2.5, KEY_COLORS.fxBright);
-          c.drawCapsule(ANCHOR_X + 34, ANCHOR_Y - 54, ANCHOR_X + 44, ANCHOR_Y - 40, 2.5, KEY_COLORS.fxCyan);
-          c.drawCapsule(ANCHOR_X + 26, ANCHOR_Y - 40, ANCHOR_X + 38, ANCHOR_Y - 32, 2, KEY_COLORS.fxBright);
+          c.drawCapsule(ANCHOR_X + 22, ANCHOR_Y - 44, ANCHOR_X + 31, ANCHOR_Y - 54, 2.5, KEY_COLORS.fxBright);
+          c.drawCapsule(ANCHOR_X + 31, ANCHOR_Y - 54, ANCHOR_X + 40, ANCHOR_Y - 40, 2.5, KEY_COLORS.fxCyan);
+          c.drawCapsule(ANCHOR_X + 24, ANCHOR_Y - 40, ANCHOR_X + 36, ANCHOR_Y - 32, 2, KEY_COLORS.fxBright);
         },
       }),
       makePose({ shoulder: [3, -45], frontHand: [16, -38] }),
@@ -544,9 +544,9 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         shoulder: [8, -46], frontFoot: [14, 0], frontHand: [24, -46], backHand: [20, -40],
         customDraw: (c) => {
-          c.fillRect(ANCHOR_X + 24, ANCHOR_Y - 50, 24, 10, KEY_COLORS.fxCyan);
-          c.fillRect(ANCHOR_X + 24, ANCHOR_Y - 47, 24, 4, KEY_COLORS.white);
-          c.drawCapsule(ANCHOR_X + 24, ANCHOR_Y - 52, ANCHOR_X + 44, ANCHOR_Y - 38, 2, KEY_COLORS.fxBright);
+          c.fillRect(ANCHOR_X + 22, ANCHOR_Y - 50, 21, 10, KEY_COLORS.fxCyan);
+          c.fillRect(ANCHOR_X + 22, ANCHOR_Y - 47, 21, 4, KEY_COLORS.white);
+          c.drawCapsule(ANCHOR_X + 22, ANCHOR_Y - 52, ANCHOR_X + 41, ANCHOR_Y - 38, 2, KEY_COLORS.fxBright);
         },
       }),
       makePose({ shoulder: [2, -45], frontHand: [16, -38] }),
@@ -571,9 +571,9 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         hip: [2, -22], shoulder: [4, -45], frontFoot: [12, 0], frontHand: [18, -68],
         customDraw: (c) => {
-          c.drawCapsule(ANCHOR_X + 34, ANCHOR_Y - 86, ANCHOR_X + 28, ANCHOR_Y - 46, 4.5, KEY_COLORS.fxBright);
-          c.drawCapsule(ANCHOR_X + 28, ANCHOR_Y - 46, ANCHOR_X + 36, ANCHOR_Y - 6, 4.5, KEY_COLORS.fxCyan);
-          c.fillEllipse(ANCHOR_X + 34, ANCHOR_Y - 5, 12, 4, KEY_COLORS.white);
+          c.drawCapsule(ANCHOR_X + 32, ANCHOR_Y - 80, ANCHOR_X + 26, ANCHOR_Y - 44, 4, KEY_COLORS.fxBright);
+          c.drawCapsule(ANCHOR_X + 26, ANCHOR_Y - 44, ANCHOR_X + 34, ANCHOR_Y - 6, 4, KEY_COLORS.fxCyan);
+          c.fillEllipse(ANCHOR_X + 32, ANCHOR_Y - 5, 11, 4, KEY_COLORS.white);
         },
       }),
       makePose({ hip: [1, -24], shoulder: [2, -46], frontHand: [14, -42] }),
@@ -588,10 +588,10 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         shoulder: [8, -46], frontFoot: [14, 0], frontHand: [20, -44], hideDefaultProp: true,
         customDraw: (c) => {
-          c.drawCapsule(ANCHOR_X + 18, ANCHOR_Y - 44, ANCHOR_X + 34, ANCHOR_Y - 50, 2.8, KEY_COLORS.fxGreen);
-          c.drawCapsule(ANCHOR_X + 34, ANCHOR_Y - 50, ANCHOR_X + 47, ANCHOR_Y - 42, 2.4, KEY_COLORS.fxGreen);
-          c.fillCircle(ANCHOR_X + 30, ANCHOR_Y - 52, 2.5, KEY_COLORS.fxBright);
-          c.fillCircle(ANCHOR_X + 42, ANCHOR_Y - 46, 2.5, KEY_COLORS.fxBright);
+          c.drawCapsule(ANCHOR_X + 16, ANCHOR_Y - 44, ANCHOR_X + 30, ANCHOR_Y - 50, 2.5, KEY_COLORS.fxGreen);
+          c.drawCapsule(ANCHOR_X + 30, ANCHOR_Y - 50, ANCHOR_X + 42, ANCHOR_Y - 42, 2.2, KEY_COLORS.fxGreen);
+          c.fillCircle(ANCHOR_X + 28, ANCHOR_Y - 52, 2.2, KEY_COLORS.fxBright);
+          c.fillCircle(ANCHOR_X + 38, ANCHOR_Y - 46, 2.2, KEY_COLORS.fxBright);
         },
       }),
       makePose({ shoulder: [2, -45], frontHand: [14, -36] }),
@@ -615,9 +615,9 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         hip: [2, -16], shoulder: [6, -34], head: [8, -46], frontHand: [14, -8], backHand: [-8, -10], hideDefaultProp: true,
         customDraw: (c) => {
-          c.drawCapsule(ANCHOR_X + 26, ANCHOR_Y - 2, ANCHOR_X + 22, ANCHOR_Y - 34, 4, KEY_COLORS.skinDark);
-          c.drawCapsule(ANCHOR_X + 34, ANCHOR_Y - 2, ANCHOR_X + 38, ANCHOR_Y - 42, 4, KEY_COLORS.fxGreen);
-          c.drawCapsule(ANCHOR_X + 42, ANCHOR_Y - 2, ANCHOR_X + 44, ANCHOR_Y - 28, 3, KEY_COLORS.skinDark);
+          c.drawCapsule(ANCHOR_X + 22, ANCHOR_Y - 2, ANCHOR_X + 20, ANCHOR_Y - 34, 3.8, KEY_COLORS.skinDark);
+          c.drawCapsule(ANCHOR_X + 30, ANCHOR_Y - 2, ANCHOR_X + 34, ANCHOR_Y - 42, 3.8, KEY_COLORS.fxGreen);
+          c.drawCapsule(ANCHOR_X + 37, ANCHOR_Y - 2, ANCHOR_X + 39, ANCHOR_Y - 28, 3, KEY_COLORS.skinDark);
         },
       }),
       makePose({ hip: [0, -22], shoulder: [2, -44], frontHand: [14, -32] }),
@@ -628,9 +628,9 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         hip: [2, -24], shoulder: [4, -46], frontHand: [20, -48], backHand: [-14, -44], hideDefaultProp: true,
         customDraw: (c) => {
-          c.fillCircle(ANCHOR_X + 30, ANCHOR_Y - 54, 9, KEY_COLORS.fxBright);
-          c.fillCircle(ANCHOR_X + 38, ANCHOR_Y - 40, 10, KEY_COLORS.fxGreen);
-          c.fillCircle(ANCHOR_X + 26, ANCHOR_Y - 32, 8, KEY_COLORS.fxBright);
+          c.fillCircle(ANCHOR_X + 26, ANCHOR_Y - 54, 8, KEY_COLORS.fxBright);
+          c.fillCircle(ANCHOR_X + 34, ANCHOR_Y - 40, 9, KEY_COLORS.fxGreen);
+          c.fillCircle(ANCHOR_X + 24, ANCHOR_Y - 32, 7, KEY_COLORS.fxBright);
         },
       }),
       makePose({ hip: [0, -24], shoulder: [2, -46], frontHand: [14, -36] }),
@@ -641,8 +641,8 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         hip: [7, -23], shoulder: [15, -44], head: [17, -56], frontFoot: [18, -2], frontHand: [26, -42], propMode: 'strike',
         customDraw: (c) => {
-          c.drawCapsule(ANCHOR_X + 22, ANCHOR_Y - 62, ANCHOR_X + 44, ANCHOR_Y - 24, 3, KEY_COLORS.white);
-          c.drawCapsule(ANCHOR_X + 22, ANCHOR_Y - 24, ANCHOR_X + 44, ANCHOR_Y - 62, 3, KEY_COLORS.fxGreen);
+          c.drawCapsule(ANCHOR_X + 20, ANCHOR_Y - 62, ANCHOR_X + 40, ANCHOR_Y - 24, 3, KEY_COLORS.white);
+          c.drawCapsule(ANCHOR_X + 20, ANCHOR_Y - 24, ANCHOR_X + 40, ANCHOR_Y - 62, 3, KEY_COLORS.fxGreen);
         },
       }),
       makePose({ hip: [2, -23], shoulder: [5, -45], frontHand: [16, -34] }),
@@ -689,9 +689,9 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         shoulder: [6, -46], frontFoot: [12, 0], frontHand: [20, -44], hideDefaultProp: true,
         customDraw: (c) => {
-          c.fillCircle(ANCHOR_X + 34, ANCHOR_Y - 44, 12, KEY_COLORS.fxCyan);
-          c.fillCircle(ANCHOR_X + 30, ANCHOR_Y - 48, 3.5, KEY_COLORS.white);
-          c.fillCircle(ANCHOR_X + 24, ANCHOR_Y - 32, 4, KEY_COLORS.fxCyan);
+          c.fillCircle(ANCHOR_X + 31, ANCHOR_Y - 44, 11, KEY_COLORS.fxCyan);
+          c.fillCircle(ANCHOR_X + 27, ANCHOR_Y - 48, 3.5, KEY_COLORS.white);
+          c.fillCircle(ANCHOR_X + 22, ANCHOR_Y - 32, 4, KEY_COLORS.fxCyan);
         },
       }),
       makePose({ shoulder: [2, -45], frontHand: [14, -36] }),
@@ -727,8 +727,8 @@ const SPECIAL_POSES: Record<CharacterId, Record<MoveSlot, Pose[]>> = {
       makePose({
         shoulder: [6, -46], frontFoot: [14, 0], frontHand: [20, -44], backHand: [14, -40], hideDefaultProp: true,
         customDraw: (c) => {
-          c.fillRect(ANCHOR_X + 18, ANCHOR_Y - 52, 30, 16, KEY_COLORS.fxCyan);
-          c.fillRect(ANCHOR_X + 18, ANCHOR_Y - 47, 30, 6, KEY_COLORS.white);
+          c.fillRect(ANCHOR_X + 18, ANCHOR_Y - 52, 26, 16, KEY_COLORS.fxCyan);
+          c.fillRect(ANCHOR_X + 18, ANCHOR_Y - 47, 26, 6, KEY_COLORS.white);
         },
       }),
       makePose({ shoulder: [2, -45], frontHand: [14, -36] }),
@@ -1017,10 +1017,10 @@ function generateEffectsSheet(outDir: string): void {
       // chime 3: 鈴風刃
       name: 'proj_windblade',
       draw: (c) => {
-        c.drawCapsule(12, 5, 24, 16, 3.5, KEY_COLORS.fxCyan);
-        c.drawCapsule(24, 16, 12, 27, 3.5, KEY_COLORS.fxCyan);
-        c.drawCapsule(16, 9, 25, 16, 2, KEY_COLORS.white);
-        c.drawCapsule(25, 16, 16, 23, 2, KEY_COLORS.white);
+        c.drawCapsule(12, 7, 23, 16, 3, KEY_COLORS.fxCyan);
+        c.drawCapsule(23, 16, 12, 25, 3, KEY_COLORS.fxCyan);
+        c.drawCapsule(16, 10, 24, 16, 1.8, KEY_COLORS.white);
+        c.drawCapsule(24, 16, 16, 22, 1.8, KEY_COLORS.white);
       },
     },
     {
@@ -1045,9 +1045,9 @@ function generateEffectsSheet(outDir: string): void {
       // volt 3: 高壓波
       name: 'proj_hvbolt',
       draw: (c) => {
-        c.drawCapsule(4, 19, 14, 10, 3, KEY_COLORS.fxBright);
-        c.drawCapsule(14, 10, 18, 21, 3, KEY_COLORS.fxCyan);
-        c.drawCapsule(18, 21, 28, 12, 3, KEY_COLORS.fxBright);
+        c.drawCapsule(5, 19, 14, 11, 2.8, KEY_COLORS.fxBright);
+        c.drawCapsule(14, 11, 18, 21, 2.8, KEY_COLORS.fxCyan);
+        c.drawCapsule(18, 21, 26, 12, 2.8, KEY_COLORS.fxBright);
       },
     },
     {
