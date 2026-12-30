@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { Firestore } from '@google-cloud/firestore';
 import { describe, expect, it } from 'vitest';
-import { qrHash } from '../gen/generate.ts';
+import { generateFighter, qrHash } from '../gen/generate.ts';
 import { cpuInput, createMatch, MAX_TICKS, step, TICKS_PER_SECOND } from '../sim/index.ts';
 import type { Input } from '../sim/index.ts';
 import { ServerFighterSource } from '../client/serverFighterSource.ts';
@@ -393,7 +393,160 @@ describe('M4 HTTP API & replay settlement', () => {
       status: 409,
     });
   });
+
+  it('upgrades legacy (69b073a) MemoryStore accounts without rescan_grants: free rescan after delete, paid rescan after transfer, ledger never overwritten', async () => {
+    const legacyStore = new MemoryStore();
+    const now = Date.UTC(2026, 7, 10, 4, 0, 0);
+    const pid = 'p_legacy_mem';
+    const p2 = 'p_legacy_mem_rx';
+    const hash = qrHash('legacy-mem-fighter');
+    const fid = `f_${hash.slice(0, 16)}`;
+    const gen = generateFighter(hash, 'legacy-secret');
+
+    legacyStore.seedLegacyPlayerWithScan({
+      playerId: pid,
+      tokenHash: 'th_legacy_mem',
+      qrHash: hash,
+      fighterId: fid,
+      generatedFighter: gen,
+      nowMs: now,
+    });
+    await legacyStore.createPlayer({
+      playerId: p2,
+      tokenHash: 'th_legacy_mem_rx',
+      ipHash: 'ip_legacy_mem_rx',
+      nowMs: now,
+    });
+
+    // Delete & rescan legacy fighter -> free rescan (not charged), balanceCache === ledger sum
+    expect(await legacyStore.deleteFighter(pid, fid)).toBe(true);
+    const rescan = await legacyStore.scanQr({
+      playerId: pid,
+      qrHash: hash,
+      fighterId: fid,
+      generatedFighter: gen,
+      nowMs: now + 1000,
+    });
+    expect(rescan.charged).toBe(false);
+    expect(rescan.balance).toBe(4);
+    expect(await legacyStore.getLedgerSum(pid)).toBe(4);
+
+    // Transfer legacy fighter out -> rescanning original QR MUST charge -1 and keep balanceCache === ledger sum
+    const codeHash = qrHash('legacy-mem-transfer');
+    await legacyStore.createTransferCode({ playerId: pid, fighterId: fid, codeHash, nowMs: now + 2000 });
+    await legacyStore.redeemTransferCode({ toPlayerId: p2, codeHash, nowMs: now + 2100 });
+
+    const afterTransfer = await legacyStore.scanQr({
+      playerId: pid,
+      qrHash: hash,
+      fighterId: fid,
+      generatedFighter: gen,
+      nowMs: now + 3000,
+    });
+    expect(afterTransfer.charged).toBe(true);
+    expect(afterTransfer.balance).toBe(3);
+    expect(await legacyStore.getLedgerSum(pid)).toBe(3);
+  });
 });
+
+(process.env.FIRESTORE_EMULATOR_HOST ? describe : describe.skip)(
+  'FirestoreStore legacy (69b073a) upgrade compatibility',
+  () => {
+    it('treats pre-rescan_grants ledger scan doc as free rescan without overwriting ledger, and charges after transfer', async () => {
+      const db = new Firestore({ projectId: 'qrf-test-emulator' });
+      const fsStore = new FirestoreStore(db);
+      const now = Date.UTC(2026, 7, 11, 4, 0, 0);
+      const rand = Math.random().toString(16).slice(2, 10);
+      const pid = `p_legacy_fs_${rand}`;
+      const p2 = `p_legacy_fs_rx_${rand}`;
+      const hash = qrHash(`legacy-fs-fighter-${rand}`);
+      const fid = `f_${hash.slice(0, 16)}`;
+      const gen = generateFighter(hash, 'legacy-fs-secret');
+
+      // Directly write 69b073a-shaped documents (NO rescan_grants subcollection)
+      const legacyScanCreatedAt = now - 86_400_000;
+      const scanDocId = `scan:${pid}:${hash}`;
+      const pRef = db.collection('players').doc(pid);
+      await pRef.set({
+        playerId: pid,
+        tokenHash: `th_${pid}`,
+        createdAt: legacyScanCreatedAt,
+        balanceCache: 4,
+        fighterCount: 1,
+        activeMatches: [],
+      });
+      await pRef.collection('ledger').doc(`signup:${pid}`).set({
+        id: `signup:${pid}`,
+        playerId: pid,
+        type: 'signup',
+        delta: 5,
+        idempotencyKey: `signup:${pid}`,
+        createdAt: legacyScanCreatedAt,
+      });
+      await pRef.collection('ledger').doc(scanDocId).set({
+        id: scanDocId,
+        playerId: pid,
+        type: 'consume',
+        delta: -1,
+        idempotencyKey: scanDocId,
+        createdAt: legacyScanCreatedAt,
+      });
+      await pRef.collection('fighters').doc(fid).set({
+        ...gen,
+        id: fid,
+        playerId: pid,
+        qrHash: hash,
+        level: 1,
+        xp: 0,
+      });
+
+      await fsStore.createPlayer({
+        playerId: p2,
+        tokenHash: `th_${p2}`,
+        ipHash: `ip_${p2}`,
+        nowMs: now,
+      });
+
+      // 1. Delete & rescan legacy fighter -> free rescan, ledger NOT overwritten, balanceCache === ledger sum
+      expect(await fsStore.deleteFighter(pid, fid)).toBe(true);
+      const rescan = await fsStore.scanQr({
+        playerId: pid,
+        qrHash: hash,
+        fighterId: fid,
+        generatedFighter: gen,
+        nowMs: now,
+      });
+      expect(rescan.charged).toBe(false);
+      expect(rescan.balance).toBe(4);
+      expect(await fsStore.getLedgerSum(pid)).toBe(4);
+
+      const legacyDocAfter = await pRef.collection('ledger').doc(scanDocId).get();
+      expect(legacyDocAfter.data()?.createdAt).toBe(legacyScanCreatedAt);
+
+      // 2. Transfer legacy fighter out -> rescanning original QR charges -1 into :1 doc, original doc untouched
+      const codeHash = qrHash(`legacy-fs-transfer-${rand}`);
+      await fsStore.createTransferCode({ playerId: pid, fighterId: fid, codeHash, nowMs: now + 100 });
+      await fsStore.redeemTransferCode({ toPlayerId: p2, codeHash, nowMs: now + 200 });
+
+      const afterTransfer = await fsStore.scanQr({
+        playerId: pid,
+        qrHash: hash,
+        fighterId: fid,
+        generatedFighter: gen,
+        nowMs: now + 300,
+      });
+      expect(afterTransfer.charged).toBe(true);
+      expect(afterTransfer.balance).toBe(3);
+      expect(await fsStore.getLedgerSum(pid)).toBe(3);
+
+      const legacyDocFinal = await pRef.collection('ledger').doc(scanDocId).get();
+      expect(legacyDocFinal.data()?.createdAt).toBe(legacyScanCreatedAt);
+      const epoch1Doc = await pRef.collection('ledger').doc(`${scanDocId}:1`).get();
+      expect(epoch1Doc.exists).toBe(true);
+      expect(epoch1Doc.data()?.delta).toBe(-1);
+    });
+  },
+);
 
 function rawTcpSend(port: number, payload: string, abortAfterMs?: number): Promise<string> {
   return new Promise((resolve, reject) => {

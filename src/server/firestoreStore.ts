@@ -23,6 +23,13 @@ import type {
   TransferRecord,
 } from './store.ts';
 
+function sanitizeOwnedFighter(
+  raw: OwnedFighter & { activeTransferCodeHash?: string },
+): OwnedFighter {
+  const { activeTransferCodeHash: _drop, ...clean } = raw;
+  return clean;
+}
+
 export class FirestoreStore implements Store {
   private readonly db: Firestore;
 
@@ -159,7 +166,9 @@ export class FirestoreStore implements Store {
     });
 
     const fightersSnap = await this.fightersCol(playerId).get();
-    const fighters = fightersSnap.docs.map((d) => d.data() as OwnedFighter);
+    const fighters = fightersSnap.docs.map((d) =>
+      sanitizeOwnedFighter(d.data() as OwnedFighter & { activeTransferCodeHash?: string }),
+    );
     return { playerId, balance, fighters };
   }
 
@@ -176,17 +185,20 @@ export class FirestoreStore implements Store {
   }> {
     const dateStr = taipeiDateString(params.nowMs);
     const dailyKey = `daily:${params.playerId}:${dateStr}`;
+    const legacyConsumeKey = `scan:${params.playerId}:${params.qrHash}`;
     const playerRef = this.playerRef(params.playerId);
     const dailyRef = this.ledgerCol(params.playerId).doc(dailyKey);
+    const legacyConsumeRef = this.ledgerCol(params.playerId).doc(legacyConsumeKey);
     const grantRef = this.rescanGrantsCol(params.playerId).doc(params.qrHash);
     const fighterRef = this.fightersCol(params.playerId).doc(params.fighterId);
 
     // O(1) transaction: single-document reads only
     return this.db.runTransaction(async (tx) => {
-      const [playerSnap, dailySnap, grantSnap, fighterSnap] = await Promise.all([
+      const [playerSnap, dailySnap, grantSnap, legacyConsumeSnap, fighterSnap] = await Promise.all([
         tx.get(playerRef),
         tx.get(dailyRef),
         tx.get(grantRef),
+        tx.get(legacyConsumeRef),
         tx.get(fighterRef),
       ]);
 
@@ -196,7 +208,7 @@ export class FirestoreStore implements Store {
 
       if (!dailySnap.exists) {
         const delta = Math.max(0, DAILY_MIN_BALANCE - balance);
-        tx.set(dailyRef, {
+        tx.create(dailyRef, {
           id: dailyKey,
           playerId: params.playerId,
           type: 'daily',
@@ -208,7 +220,9 @@ export class FirestoreStore implements Store {
       }
 
       if (fighterSnap.exists) {
-        const existing = fighterSnap.data() as OwnedFighter;
+        const existing = sanitizeOwnedFighter(
+          fighterSnap.data() as OwnedFighter & { activeTransferCodeHash?: string },
+        );
         if (!dailySnap.exists) {
           tx.set(playerRef, { balanceCache: balance }, { merge: true });
         }
@@ -219,11 +233,19 @@ export class FirestoreStore implements Store {
         throw new StoreError('collection_full', 409);
       }
 
-      const grantData = grantSnap.exists
-        ? (grantSnap.data() as { freeRescan?: boolean; epoch?: number })
-        : {};
-      const freeRescan = Boolean(grantData.freeRescan);
-      const epoch = grantData.epoch ?? 0;
+      let freeRescan = false;
+      let epoch = 0;
+      let backfillGrant = false;
+      if (grantSnap.exists) {
+        const grantData = grantSnap.data() as { freeRescan?: boolean; epoch?: number };
+        freeRescan = Boolean(grantData.freeRescan);
+        epoch = grantData.epoch ?? 0;
+      } else if (legacyConsumeSnap.exists) {
+        // Legacy account (pre-rescan_grants) already paid for this QR -> free rescan, never overwrite ledger
+        freeRescan = true;
+        epoch = 0;
+        backfillGrant = true;
+      }
 
       const isSampleQr = params.qrHash === SAMPLE_QR_HASH;
       let charged = false;
@@ -233,10 +255,11 @@ export class FirestoreStore implements Store {
         }
         const consumeKey =
           epoch === 0
-            ? `scan:${params.playerId}:${params.qrHash}`
+            ? legacyConsumeKey
             : `scan:${params.playerId}:${params.qrHash}:${epoch}`;
         const consumeRef = this.ledgerCol(params.playerId).doc(consumeKey);
-        tx.set(consumeRef, {
+        // tx.create guarantees append-only ledger (never overwrites an existing ledger doc)
+        tx.create(consumeRef, {
           id: consumeKey,
           playerId: params.playerId,
           type: 'consume',
@@ -247,6 +270,8 @@ export class FirestoreStore implements Store {
         tx.set(grantRef, { freeRescan: true, epoch });
         balance -= 1;
         charged = true;
+      } else if (backfillGrant) {
+        tx.set(grantRef, { freeRescan: true, epoch: 0 });
       }
 
       const owned: OwnedFighter = {
@@ -299,9 +324,7 @@ export class FirestoreStore implements Store {
   async getFighter(playerId: string, fighterId: string): Promise<OwnedFighter | null> {
     const snap = await this.fightersCol(playerId).doc(fighterId).get();
     if (!snap.exists) return null;
-    const raw = snap.data() as OwnedFighter & { activeTransferCodeHash?: string };
-    const { activeTransferCodeHash: _ignore, ...clean } = raw;
-    return clean;
+    return sanitizeOwnedFighter(snap.data() as OwnedFighter & { activeTransferCodeHash?: string });
   }
 
   async createMatchRecord(params: {
@@ -428,7 +451,9 @@ export class FirestoreStore implements Store {
       if (!fighterSnap.exists) {
         throw new StoreError('fighter_not_found', 404);
       }
-      const target = fighterSnap.data() as OwnedFighter;
+      const target = sanitizeOwnedFighter(
+        fighterSnap.data() as OwnedFighter & { activeTransferCodeHash?: string },
+      );
 
       const gainedXp =
         params.outcome === 'win' ? XP_WIN : params.outcome === 'loss' ? XP_LOSS : XP_DRAW;
@@ -454,7 +479,7 @@ export class FirestoreStore implements Store {
         (m) => m.matchId !== params.matchId && m.expiresAt > params.nowMs,
       );
 
-      tx.set(fighterRef, target);
+      tx.set(fighterRef, { level: target.level, xp: target.xp }, { merge: true });
       tx.set(matchRef, { settledResult: settled }, { merge: true });
       tx.set(playerRef, { activeMatches: nextActive }, { merge: true });
       return settled;
@@ -524,15 +549,23 @@ export class FirestoreStore implements Store {
       const fromFighterRef = this.fightersCol(rec.fromPlayerId).doc(rec.fighterId);
       const toFighterRef = this.fightersCol(params.toPlayerId).doc(rec.fighterId);
       const fromGrantRef = this.rescanGrantsCol(rec.fromPlayerId).doc(rec.qrHash);
+      const toGrantRef = this.rescanGrantsCol(params.toPlayerId).doc(rec.qrHash);
 
-      const [fromPlayerSnap, toPlayerSnap, fromFighterSnap, toFighterSnap, fromGrantSnap] =
-        await Promise.all([
-          tx.get(fromPlayerRef),
-          tx.get(toPlayerRef),
-          tx.get(fromFighterRef),
-          tx.get(toFighterRef),
-          tx.get(fromGrantRef),
-        ]);
+      const [
+        fromPlayerSnap,
+        toPlayerSnap,
+        fromFighterSnap,
+        toFighterSnap,
+        fromGrantSnap,
+        toGrantSnap,
+      ] = await Promise.all([
+        tx.get(fromPlayerRef),
+        tx.get(toPlayerRef),
+        tx.get(fromFighterRef),
+        tx.get(toFighterRef),
+        tx.get(fromGrantRef),
+        tx.get(toGrantRef),
+      ]);
 
       if (!fromFighterSnap.exists) {
         throw new StoreError('fighter_not_found', 404);
@@ -550,13 +583,19 @@ export class FirestoreStore implements Store {
       const fromData = fromPlayerSnap.exists ? (fromPlayerSnap.data() as Partial<PlayerRecord>) : {};
       const fromCount = Math.max(0, (fromData.fighterCount ?? 1) - 1);
 
-      const grantData = fromGrantSnap.exists
+      const fromGrantData = fromGrantSnap.exists
         ? (fromGrantSnap.data() as { epoch?: number })
         : {};
-      const nextEpoch = (grantData.epoch ?? 0) + 1;
+      const nextFromEpoch = (fromGrantData.epoch ?? 0) + 1;
 
-      const rawSource = fromFighterSnap.data() as OwnedFighter & { activeTransferCodeHash?: string };
-      const { activeTransferCodeHash: _drop, ...cleanSource } = rawSource;
+      const toGrantData = toGrantSnap.exists
+        ? (toGrantSnap.data() as { epoch?: number })
+        : {};
+      const nextToEpoch = (toGrantData.epoch ?? 0) + 1;
+
+      const cleanSource = sanitizeOwnedFighter(
+        fromFighterSnap.data() as OwnedFighter & { activeTransferCodeHash?: string },
+      );
       const moved: OwnedFighter = {
         ...cleanSource,
         playerId: params.toPlayerId,
@@ -564,10 +603,11 @@ export class FirestoreStore implements Store {
 
       tx.delete(fromFighterRef);
       tx.set(fromPlayerRef, { fighterCount: fromCount }, { merge: true });
-      tx.set(fromGrantRef, { freeRescan: false, epoch: nextEpoch });
+      tx.set(fromGrantRef, { freeRescan: false, epoch: nextFromEpoch });
 
       tx.set(toFighterRef, moved);
       tx.set(toPlayerRef, { fighterCount: toCount + 1 }, { merge: true });
+      tx.set(toGrantRef, { freeRescan: false, epoch: nextToEpoch });
       tx.set(transferRef, { redeemedBy: params.toPlayerId }, { merge: true });
 
       return { fighter: moved };

@@ -66,8 +66,26 @@ export class TouchInput {
   private joystickBits: Input = 0;
   private lastRunDir: -1 | 0 | 1 = 0;
   private runPulseQueue: Input[] = [];
-  private specialPulseQueue: Array<0 | 1 | 2> = [];
+  private pendingSpecial: { idx: 0 | 1 | 2; ttl: number } | null = null;
+  private lastEmittedInput: Input = 0;
   private specialBtns: Array<HTMLElement | null> = [null, null, null];
+
+  /** Updates joystick state from local (dx, dy) relative to stick center; also usable in tests. */
+  setJoystickOffset(dx: number, dy: number, maxR: number): void {
+    const { bits, runDir } = computeJoystickBits(dx, dy, maxR);
+    this.joystickBits = bits;
+    // Inject [0, dir, 0, dir] so sim always sees two fresh rising edges within DOUBLE_TAP_WINDOW,
+    // even if the player was already walking in that direction for > 0.2s.
+    if (runDir !== 0 && runDir !== this.lastRunDir) {
+      const dirBit = runDir === 1 ? INPUT_RIGHT : INPUT_LEFT;
+      this.runPulseQueue = [0, dirBit, 0, dirBit];
+    }
+    this.lastRunDir = runDir;
+  }
+
+  triggerSpecial(idx: 0 | 1 | 2): void {
+    this.pendingSpecial = { idx, ttl: 18 };
+  }
 
   bindContainer(container: HTMLElement): void {
     this.joystickBase = container.querySelector<HTMLElement>('#joystick-base');
@@ -96,15 +114,7 @@ export class TouchInput {
           this.joystickKnob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
         }
 
-        const { bits, runDir } = computeJoystickBits(dx, dy, maxR);
-        this.joystickBits = bits;
-
-        // When pushing all the way to left/right edge, inject a clean double-tap pulse to trigger sim run
-        if (runDir !== 0 && runDir !== this.lastRunDir) {
-          const dirBit = runDir === 1 ? INPUT_RIGHT : INPUT_LEFT;
-          this.runPulseQueue = [dirBit, 0, dirBit];
-        }
-        this.lastRunDir = runDir;
+        this.setJoystickOffset(dx, dy, maxR);
       };
 
       base.addEventListener('pointerdown', (e) => {
@@ -180,7 +190,7 @@ export class TouchInput {
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         btn.classList.add('pressed');
-        this.specialPulseQueue.push(idx as 0 | 1 | 2);
+        this.triggerSpecial(idx as 0 | 1 | 2);
       });
       const release = (): void => {
         btn.classList.remove('pressed');
@@ -215,7 +225,8 @@ export class TouchInput {
     this.joystickBits = 0;
     this.lastRunDir = 0;
     this.runPulseQueue = [];
-    this.specialPulseQueue = [];
+    this.pendingSpecial = null;
+    this.lastEmittedInput = 0;
     for (const entry of this.activeButtons.values()) {
       entry.el.classList.remove('pressed');
     }
@@ -226,16 +237,8 @@ export class TouchInput {
     }
   }
 
-  readInput(facing: Facing = 1): Input {
-    // One-tap special button emits exact Defend + Dir + Attack input for 1 tick
-    if (this.specialPulseQueue.length > 0) {
-      const idx = this.specialPulseQueue.shift()!;
-      const dirBit =
-        idx === 0 ? (facing === 1 ? INPUT_RIGHT : INPUT_LEFT) : idx === 1 ? INPUT_UP : INPUT_DOWN;
-      return INPUT_DEFEND | dirBit | INPUT_ATTACK;
-    }
-
-    let bits: Input = this.joystickBits;
+  readInput(facing: Facing = 1, fighter?: FighterState, externalHeldBits: Input = 0): Input {
+    let bits: Input = this.joystickBits | externalHeldBits;
     if (this.runPulseQueue.length > 0) {
       const pulse = this.runPulseQueue.shift()!;
       bits = (bits & ~(INPUT_LEFT | INPUT_RIGHT)) | pulse;
@@ -243,6 +246,46 @@ export class TouchInput {
     for (const entry of this.activeButtons.values()) {
       bits |= entry.bit;
     }
+
+    if (this.pendingSpecial !== null) {
+      const { idx } = this.pendingSpecial;
+      if (fighter && fighter.cooldowns[idx]! > 0) {
+        this.pendingSpecial = null;
+      } else {
+        const prevIn = fighter ? fighter.prevInput : this.lastEmittedInput;
+        const canAct =
+          !fighter ||
+          fighter.action === 'idle' ||
+          fighter.action === 'walk' ||
+          fighter.action === 'run' ||
+          fighter.action === 'defend';
+
+        if (canAct && (prevIn & INPUT_ATTACK) === 0) {
+          const dirBit =
+            idx === 0
+              ? facing === 1
+                ? INPUT_RIGHT
+                : INPUT_LEFT
+              : idx === 1
+                ? INPUT_UP
+                : INPUT_DOWN;
+          const specialInput = INPUT_DEFEND | dirBit | INPUT_ATTACK;
+          this.pendingSpecial = null;
+          this.lastEmittedInput = specialInput;
+          return specialInput;
+        }
+
+        // Wait until actionable and ensure Attack is released for at least 1 tick
+        // so parseSpecialCommand sees a clean rising edge on INPUT_ATTACK.
+        this.pendingSpecial.ttl -= 1;
+        if (this.pendingSpecial.ttl <= 0) {
+          this.pendingSpecial = null;
+        }
+        bits &= ~INPUT_ATTACK;
+      }
+    }
+
+    this.lastEmittedInput = bits;
     return bits;
   }
 }

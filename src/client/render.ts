@@ -25,6 +25,27 @@ const STAGE_DRAW_W = CANVAS_W - STAGE_MARGIN_X * 2;
 const FLOOR_TOP_Y = 230;
 const FLOOR_HEIGHT = STAGE_MAX_Z / UNIT_PER_PX; // 200px
 
+// Reusable offscreen canvas for iOS-Safari-safe sprite white hit flash (no ctx.filter)
+let flashScratchCanvas: HTMLCanvasElement | null = null;
+let flashScratchCtx: CanvasRenderingContext2D | null = null;
+
+function getFlashScratch(w: number, h: number): {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+} | null {
+  if (typeof document === 'undefined') return null;
+  if (!flashScratchCanvas) {
+    flashScratchCanvas = document.createElement('canvas');
+    flashScratchCtx = flashScratchCanvas.getContext('2d');
+  }
+  if (!flashScratchCtx) return null;
+  if (flashScratchCanvas.width < w || flashScratchCanvas.height < h) {
+    flashScratchCanvas.width = Math.max(flashScratchCanvas.width, w);
+    flashScratchCanvas.height = Math.max(flashScratchCanvas.height, h);
+  }
+  return { canvas: flashScratchCanvas, ctx: flashScratchCtx };
+}
+
 export type RenderAssets = {
   sheets: [LoadedSpriteSheet | null, LoadedSpriteSheet | null];
   effects: LoadedEffects | null;
@@ -296,21 +317,30 @@ function drawFighter(
     ctx.imageSmoothingEnabled = false;
     ctx.translate(sx, sy);
     if (f.facing === -1) ctx.scale(-1, 1);
-    if (flashing) {
-      ctx.filter = 'brightness(3.5) contrast(1.2)';
-    }
     const scale = 1.2;
-    ctx.drawImage(
-      sheet.canvas,
-      rect.x,
-      rect.y,
-      rect.w,
-      rect.h,
-      -anchor[0] * scale,
-      -anchor[1] * scale,
-      rect.w * scale,
-      rect.h * scale,
-    );
+    const dx = -anchor[0] * scale;
+    const dy = -anchor[1] * scale;
+    const dw = rect.w * scale;
+    const dh = rect.h * scale;
+
+    if (flashing) {
+      const scratch = getFlashScratch(rect.w, rect.h);
+      if (scratch) {
+        const sctx = scratch.ctx;
+        sctx.clearRect(0, 0, rect.w, rect.h);
+        sctx.globalCompositeOperation = 'source-over';
+        sctx.drawImage(sheet.canvas, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+        sctx.globalCompositeOperation = 'source-atop';
+        sctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        sctx.fillRect(0, 0, rect.w, rect.h);
+        sctx.globalCompositeOperation = 'source-over';
+        ctx.drawImage(scratch.canvas, 0, 0, rect.w, rect.h, dx, dy, dw, dh);
+      } else {
+        ctx.drawImage(sheet.canvas, rect.x, rect.y, rect.w, rect.h, dx, dy, dw, dh);
+      }
+    } else {
+      ctx.drawImage(sheet.canvas, rect.x, rect.y, rect.w, rect.h, dx, dy, dw, dh);
+    }
     ctx.restore();
   } else {
     const palette = PALETTES[f.paletteId];

@@ -321,6 +321,21 @@ export function defineStoreContractTests(
         codeHash: activeCodeHash,
         nowMs: now + 100,
       });
+
+      // API/store fighter payloads must NEVER expose activeTransferCodeHash
+      const meWithTransfer = await store.getMe(p1, now + 110);
+      expect('activeTransferCodeHash' in (meWithTransfer.fighters[0] as Record<string, unknown>)).toBe(false);
+      const gotWithTransfer = await store.getFighter(p1, fid);
+      expect('activeTransferCodeHash' in (gotWithTransfer as unknown as Record<string, unknown>)).toBe(false);
+      const rescanExisting = await store.scanQr({
+        playerId: p1,
+        qrHash: hash,
+        fighterId: fid,
+        generatedFighter: generated,
+        nowMs: now + 120,
+      });
+      expect('activeTransferCodeHash' in (rescanExisting.fighter as Record<string, unknown>)).toBe(false);
+
       await expect(
         store.redeemTransferCode({ toPlayerId: p2, codeHash: oldCodeHash, nowMs: now + 200 }),
       ).rejects.toMatchObject({ code: 'transfer_not_found', status: 404 });

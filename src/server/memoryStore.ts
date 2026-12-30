@@ -82,6 +82,9 @@ export class MemoryStore implements Store {
     nowMs: number,
   ): void {
     const entries = this.ledgers.get(playerId) ?? [];
+    if (entries.some((e) => e.idempotencyKey === idempotencyKey)) {
+      throw new Error(`Refusing to overwrite existing ledger entry: ${idempotencyKey}`);
+    }
     this.ledgerSeq += 1;
     entries.push({
       id: `l_${this.ledgerSeq}`,
@@ -198,20 +201,34 @@ export class MemoryStore implements Store {
 
       const isSampleQr = params.qrHash === SAMPLE_QR_HASH;
       const grantKey = `${params.playerId}:${params.qrHash}`;
-      const grant = this.rescanGrants.get(grantKey) ?? { freeRescan: false, epoch: 0 };
+      const existingGrant = this.rescanGrants.get(grantKey);
+      const legacyConsumeKey = `scan:${params.playerId}:${params.qrHash}`;
+      let freeRescan = false;
+      let epoch = 0;
+
+      if (existingGrant) {
+        freeRescan = existingGrant.freeRescan;
+        epoch = existingGrant.epoch;
+      } else if (this.hasIdempotencyKey(params.playerId, legacyConsumeKey)) {
+        // Legacy account (pre-rescan_grants) already paid for this QR -> free rescan, never overwrite ledger
+        freeRescan = true;
+        epoch = 0;
+        this.rescanGrants.set(grantKey, { freeRescan: true, epoch: 0 });
+      }
+
       let charged = false;
 
-      if (!isSampleQr && !grant.freeRescan) {
+      if (!isSampleQr && !freeRescan) {
         if (balance < 1) {
           throw new StoreError('insufficient_scans', 402);
         }
         const consumeKey =
-          grant.epoch === 0
-            ? `scan:${params.playerId}:${params.qrHash}`
-            : `scan:${params.playerId}:${params.qrHash}:${grant.epoch}`;
+          epoch === 0
+            ? legacyConsumeKey
+            : `scan:${params.playerId}:${params.qrHash}:${epoch}`;
         this.appendLedger(params.playerId, 'consume', -1, consumeKey, params.nowMs);
         balance = this.computeBalance(params.playerId);
-        this.rescanGrants.set(grantKey, { freeRescan: true, epoch: grant.epoch });
+        this.rescanGrants.set(grantKey, { freeRescan: true, epoch });
         charged = true;
       }
 
@@ -474,8 +491,13 @@ export class MemoryStore implements Store {
 
       // Clear source's free-rescan grant & increment epoch so source pays -1 if rescanning original QR
       const fromGrantKey = `${rec.fromPlayerId}:${rec.qrHash}`;
-      const prevGrant = this.rescanGrants.get(fromGrantKey) ?? { freeRescan: false, epoch: 0 };
-      this.rescanGrants.set(fromGrantKey, { freeRescan: false, epoch: prevGrant.epoch + 1 });
+      const prevFromGrant = this.rescanGrants.get(fromGrantKey) ?? { freeRescan: false, epoch: 0 };
+      this.rescanGrants.set(fromGrantKey, { freeRescan: false, epoch: prevFromGrant.epoch + 1 });
+
+      // Ensure target also pays -1 if they later delete & rescan this QR (even if target had a legacy scan)
+      const toGrantKey = `${params.toPlayerId}:${rec.qrHash}`;
+      const prevToGrant = this.rescanGrants.get(toGrantKey) ?? { freeRescan: false, epoch: 0 };
+      this.rescanGrants.set(toGrantKey, { freeRescan: false, epoch: prevToGrant.epoch + 1 });
 
       const moved: OwnedFighter = {
         ...cloneFighter(sourceFighter!),
@@ -495,5 +517,64 @@ export class MemoryStore implements Store {
 
   async getLedgerSum(playerId: string): Promise<number> {
     return this.withLock(`player:${playerId}`, () => this.computeBalance(playerId));
+  }
+
+  /**
+   * Test helper: seed a legacy (69b073a) account that has scan:<pid>:<qrHash> in ledger
+   * and an owned fighter, with NO rescan_grants entry.
+   */
+  seedLegacyPlayerWithScan(params: {
+    playerId: string;
+    tokenHash: string;
+    qrHash: string;
+    fighterId: string;
+    generatedFighter: Fighter;
+    nowMs: number;
+  }): void {
+    const signupKey = `signup:${params.playerId}`;
+    const scanKey = `scan:${params.playerId}:${params.qrHash}`;
+    this.players.set(params.playerId, {
+      playerId: params.playerId,
+      tokenHash: params.tokenHash,
+      createdAt: params.nowMs,
+      balanceCache: SIGNUP_BONUS - 1,
+      fighterCount: 1,
+      activeMatches: [],
+    });
+    this.tokenIndex.set(params.tokenHash, params.playerId);
+    this.ledgers.set(params.playerId, [
+      {
+        id: signupKey,
+        playerId: params.playerId,
+        type: 'signup',
+        delta: SIGNUP_BONUS,
+        idempotencyKey: signupKey,
+        createdAt: params.nowMs,
+      },
+      {
+        id: scanKey,
+        playerId: params.playerId,
+        type: 'consume',
+        delta: -1,
+        idempotencyKey: scanKey,
+        createdAt: params.nowMs,
+      },
+    ]);
+    this.fighters.set(params.playerId, [
+      {
+        ...params.generatedFighter,
+        moves: [
+          params.generatedFighter.moves[0],
+          params.generatedFighter.moves[1],
+          params.generatedFighter.moves[2],
+        ],
+        base: { ...params.generatedFighter.base },
+        id: params.fighterId,
+        playerId: params.playerId,
+        qrHash: params.qrHash,
+        level: 1,
+        xp: 0,
+      },
+    ]);
   }
 }

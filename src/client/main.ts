@@ -925,7 +925,11 @@ async function main(): Promise<void> {
         if (activeView === 'battle' && matchState !== null) {
           if (matchState.winner === null) {
             const [kbA, kbB] = keyboard.readPlayerInputs(activeMode);
-            const inA = kbA | touch.readInput(matchState.fighters[0].facing);
+            const inA = touch.readInput(
+              matchState.fighters[0].facing,
+              matchState.fighters[0],
+              kbA,
+            );
             if (activeMode === 'cpu') {
               recordedInputs.push(inA);
             }

@@ -5,7 +5,7 @@ import QRCode from 'qrcode';
 import { describe, expect, it } from 'vitest';
 import { generateFighter, qrHash, SAMPLE_QR_HASH, SAMPLE_QR_TEXT } from '../gen/generate.ts';
 import { applyXp, statsAtLevel, xpToNext, XP_DRAW, XP_LOSS, XP_WIN } from '../gen/growth.ts';
-import { INPUT_DOWN, INPUT_LEFT, INPUT_RIGHT, INPUT_UP, createMatch, step } from '../sim/index.ts';
+import { INPUT_ATTACK, INPUT_DOWN, INPUT_LEFT, INPUT_RIGHT, INPUT_UP, createMatch, step } from '../sim/index.ts';
 import { decodePng } from '../../tools/spritegen/png.ts';
 import {
   DEV_GEN_SECRET,
@@ -22,7 +22,7 @@ import {
   hashQrPayload,
 } from './scanner.ts';
 import { ServerFighterSource } from './serverFighterSource.ts';
-import { computeJoystickBits } from './touch.ts';
+import { TouchInput, computeJoystickBits } from './touch.ts';
 
 class MemoryStorage implements StorageLike {
   readonly map = new Map<string, string>();
@@ -396,5 +396,101 @@ describe('QR image decode -> Fighter end-to-end', () => {
       kind: 'scan',
       raw: 'https://example.com',
     });
+  });
+
+  it('triggers sim run when joystick is pushed to edge even after walking > 0.2s', () => {
+    const f = generateFighter(SAMPLE_QR_HASH, DEV_GEN_SECRET);
+    let state = createMatch({
+      fighters: [
+        { fighter: f, level: 1 },
+        { fighter: f, level: 1 },
+      ],
+      seed: 1,
+    });
+    const touch = new TouchInput();
+
+    // Walk right for 30 ticks (0.5s > 0.2s double-tap window)
+    touch.setJoystickOffset(25, 0, 50);
+    for (let t = 0; t < 30; t += 1) {
+      const inA = touch.readInput(state.fighters[0].facing, state.fighters[0]);
+      state = step(state, [inA, 0]);
+    }
+    expect(state.fighters[0].action).toBe('walk');
+
+    // Push stick all the way to the right edge -> injects [0, RIGHT, 0, RIGHT] -> sim enters 'run'
+    touch.setJoystickOffset(48, 0, 50);
+    let enteredRun = false;
+    for (let t = 0; t < 6; t += 1) {
+      const inA = touch.readInput(state.fighters[0].facing, state.fighters[0]);
+      state = step(state, [inA, 0]);
+      if (state.fighters[0].action === 'run') {
+        enteredRun = true;
+        break;
+      }
+    }
+    expect(enteredRun).toBe(true);
+  });
+
+  it('triggers special button cleanly while holding Attack or during jab1 recovery', () => {
+    const f = generateFighter(SAMPLE_QR_HASH, DEV_GEN_SECRET);
+
+    // Case 1: Holding Attack, then tap special button -> releases attack for 1 tick then fires special
+    let s1 = createMatch({
+      fighters: [
+        { fighter: f, level: 1 },
+        { fighter: f, level: 1 },
+      ],
+      seed: 2,
+    });
+    const t1 = new TouchInput();
+    // Hold Attack long enough that jab1 finishes while Attack is still held
+    for (let i = 0; i < 20; i += 1) {
+      const inA = t1.readInput(s1.fighters[0].facing, s1.fighters[0], INPUT_ATTACK);
+      s1 = step(s1, [inA, 0]);
+    }
+    expect(s1.fighters[0].action).toBe('idle');
+    expect((s1.fighters[0].prevInput & INPUT_ATTACK) !== 0).toBe(true);
+
+    t1.triggerSpecial(0);
+    let firedWhileHolding = false;
+    for (let i = 0; i < 4; i += 1) {
+      const inA = t1.readInput(s1.fighters[0].facing, s1.fighters[0], INPUT_ATTACK);
+      s1 = step(s1, [inA, 0]);
+      if (s1.fighters[0].action === 'special') {
+        firedWhileHolding = true;
+        break;
+      }
+    }
+    expect(firedWhileHolding).toBe(true);
+
+    // Case 2: Tap special during jab1 recovery -> buffers until idle and fires special
+    let s2 = createMatch({
+      fighters: [
+        { fighter: f, level: 1 },
+        { fighter: f, level: 1 },
+      ],
+      seed: 3,
+    });
+    const t2 = new TouchInput();
+    // Start jab1
+    s2 = step(s2, [INPUT_ATTACK, 0]);
+    expect(s2.fighters[0].action).toBe('jab1');
+    // Advance 4 ticks into jab1, then tap special button
+    for (let i = 0; i < 4; i += 1) {
+      s2 = step(s2, [0, 0]);
+    }
+    expect(s2.fighters[0].action).toBe('jab1');
+
+    t2.triggerSpecial(1);
+    let firedAfterJab = false;
+    for (let i = 0; i < 16; i += 1) {
+      const inA = t2.readInput(s2.fighters[0].facing, s2.fighters[0]);
+      s2 = step(s2, [inA, 0]);
+      if (s2.fighters[0].action === 'special') {
+        firedAfterJab = true;
+        break;
+      }
+    }
+    expect(firedAfterJab).toBe(true);
   });
 });
