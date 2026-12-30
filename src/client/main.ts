@@ -1,6 +1,7 @@
+import { SAMPLE_QR_HASH } from '../gen/generate.ts';
 import { statsAtLevel, xpToNext } from '../gen/growth.ts';
 import { CHARACTERS, GROWTHS, MAX_LEVEL } from '../gen/registry.ts';
-import type { OwnedFighter } from '../gen/types.ts';
+import type { Fighter, OwnedFighter } from '../gen/types.ts';
 import {
   TICKS_PER_SECOND,
   cpuInput,
@@ -12,14 +13,16 @@ import type { Input, MatchState } from '../sim/index.ts';
 import type { BattleOutcome, FighterSource } from './fighterSource.ts';
 import { KeyboardInput } from './input.ts';
 import type { GameMode } from './input.ts';
-import { renderMatch } from './render.ts';
-import type { RenderAssets } from './render.ts';
+import { classifyQrPayload, downloadCanvasPng, renderQrToCanvas } from './qrRender.ts';
+import { createHitFxState, recordHitFx, renderMatch, tickHitFx } from './render.ts';
+import type { FeedbackSettings, HitFxState, RenderAssets } from './render.ts';
 import {
   CameraQrScanner,
   decodeQrFromImageFile,
   hashQrPayload,
 } from './scanner.ts';
 import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
+import type { VerifiedChallengeCard } from './serverFighterSource.ts';
 import { loadCharacterSprite, loadEffects } from './sprites.ts';
 import { TouchInput } from './touch.ts';
 
@@ -29,7 +32,7 @@ type LevelRule = 'free' | 'fair';
 const FIXED_DT_MS = 1000 / TICKS_PER_SECOND;
 const MAX_FRAME_DT_MS = 100;
 
-function drawFighterThumb(canvas: HTMLCanvasElement, fighter: OwnedFighter, scale: number): void {
+function drawFighterThumb(canvas: HTMLCanvasElement, fighter: Fighter, scale: number): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -104,6 +107,7 @@ async function main(): Promise<void> {
 
   // Home / Collection elements
   const emptyGuide = document.getElementById('empty-guide') as HTMLElement;
+  const btnSampleStart = document.getElementById('btn-sample-start') as HTMLButtonElement;
   const emptyScanBtn = document.getElementById('empty-scan-btn') as HTMLButtonElement;
   const homeScanBtn = document.getElementById('home-scan-btn') as HTMLButtonElement;
   const collectionSection = document.getElementById('collection-section') as HTMLElement;
@@ -120,21 +124,45 @@ async function main(): Promise<void> {
   const detailXpFill = document.getElementById('detail-xp-fill') as HTMLElement;
   const detailMoves = document.getElementById('detail-moves') as HTMLElement;
   const detailBattleBtn = document.getElementById('detail-battle-btn') as HTMLButtonElement;
+  const detailChallengeBtn = document.getElementById('detail-challenge-btn') as HTMLButtonElement;
+  const detailTransferBtn = document.getElementById('detail-transfer-btn') as HTMLButtonElement;
   const detailDeleteBtn = document.getElementById('detail-delete-btn') as HTMLButtonElement;
   const detailDeleteConfirm = document.getElementById('detail-delete-confirm') as HTMLElement;
   const detailDeleteYes = document.getElementById('detail-delete-yes') as HTMLButtonElement;
   const detailDeleteNo = document.getElementById('detail-delete-no') as HTMLButtonElement;
+  const qrExportPanel = document.getElementById('qr-export-panel') as HTMLElement;
+  const qrExportTitle = document.getElementById('qr-export-title') as HTMLElement;
+  const qrExportWarning = document.getElementById('qr-export-warning') as HTMLElement;
+  const qrExportCanvas = document.getElementById('qr-export-canvas') as HTMLCanvasElement;
+  const qrExportText = document.getElementById('qr-export-text') as HTMLInputElement;
+  const qrExportDownload = document.getElementById('qr-export-download') as HTMLButtonElement;
+  const qrExportCopy = document.getElementById('qr-export-copy') as HTMLButtonElement;
+  const qrExportClose = document.getElementById('qr-export-close') as HTMLButtonElement;
+  const qrExportMsg = document.getElementById('qr-export-msg') as HTMLElement;
   const btnExitBattle = document.getElementById('btn-exit-battle') as HTMLButtonElement;
 
   // Scanner elements
   const btnStartCam = document.getElementById('btn-start-cam') as HTMLButtonElement;
   const btnStopCam = document.getElementById('btn-stop-cam') as HTMLButtonElement;
   const inputQrFile = document.getElementById('input-qr-file') as HTMLInputElement;
+  const btnScanSample = document.getElementById('btn-scan-sample') as HTMLButtonElement;
   const scanVideo = document.getElementById('scan-video') as HTMLVideoElement;
+  const inputCardPaste = document.getElementById('input-card-paste') as HTMLInputElement;
+  const btnCardPaste = document.getElementById('btn-card-paste') as HTMLButtonElement;
   const devTextBox = document.getElementById('dev-text-box') as HTMLElement;
   const inputDevText = document.getElementById('input-dev-text') as HTMLInputElement;
   const btnDevScan = document.getElementById('btn-dev-scan') as HTMLButtonElement;
   const scanStatus = document.getElementById('scan-status') as HTMLElement;
+  const challengePreviewCard = document.getElementById('challenge-preview-card') as HTMLElement;
+  const challengePreviewCanvas = document.getElementById('challenge-preview-canvas') as HTMLCanvasElement;
+  const challengePreviewName = document.getElementById('challenge-preview-name') as HTMLElement;
+  const challengePreviewMeta = document.getElementById('challenge-preview-meta') as HTMLElement;
+  const challengePreviewStats = document.getElementById('challenge-preview-stats') as HTMLElement;
+  const challengePreviewMoves = document.getElementById('challenge-preview-moves') as HTMLElement;
+  const challengePickP1 = document.getElementById('challenge-pick-p1') as HTMLSelectElement;
+  const challengeRule = document.getElementById('challenge-rule') as HTMLSelectElement;
+  const btnStartChallenge = document.getElementById('btn-start-challenge') as HTMLButtonElement;
+  const btnCancelChallenge = document.getElementById('btn-cancel-challenge') as HTMLButtonElement;
 
   // Battle elements
   const modeSelect = document.getElementById('mode-select') as HTMLSelectElement;
@@ -143,6 +171,8 @@ async function main(): Promise<void> {
   const pickP2Wrap = document.getElementById('pick-p2-wrap') as HTMLElement;
   const pickP2 = document.getElementById('pick-p2') as HTMLSelectElement;
   const btnStartMatch = document.getElementById('btn-start-match') as HTMLButtonElement;
+  const optShake = document.getElementById('opt-shake') as HTMLInputElement;
+  const optVibrate = document.getElementById('opt-vibrate') as HTMLInputElement;
   const battleSetupMsg = document.getElementById('battle-setup-msg') as HTMLElement;
   const arenaWrap = document.getElementById('arena-wrap') as HTMLElement;
   const canvas = document.getElementById('arena') as HTMLCanvasElement;
@@ -169,9 +199,17 @@ async function main(): Promise<void> {
   let activeView: ViewId = 'home';
 
   let matchState: MatchState | null = null;
+  let hitFx: HitFxState = createHitFxState();
+  const feedbackSettings: FeedbackSettings = {
+    screenShake: true,
+    haptics: true,
+  };
   let activeMode: GameMode = 'cpu';
   let activeP1Id: string | null = null;
   let activeServerMatchId: string | null = null;
+  let activeChallengeCard: string | null = null;
+  let pendingChallengeCard: { raw: string; verified: VerifiedChallengeCard } | null = null;
+  let qrExportFilename = 'qrcode-fighter.png';
   let recordedInputs: Input[] = [];
   let settledThisMatch = false;
   let matchSeed = 1;
@@ -232,6 +270,49 @@ async function main(): Promise<void> {
     detailDeleteBtn.style.display = 'inline-block';
   }
 
+  function hideQrExport(): void {
+    qrExportPanel.style.display = 'none';
+    qrExportMsg.textContent = '';
+  }
+
+  function hideChallengePreview(): void {
+    pendingChallengeCard = null;
+    challengePreviewCard.style.display = 'none';
+  }
+
+  function renderChallengePreview(raw: string, verified: VerifiedChallengeCard): void {
+    pendingChallengeCard = { raw, verified };
+    challengePreviewCard.style.display = 'block';
+    const ch = CHARACTERS[verified.fighter.characterId];
+    const gr = GROWTHS[verified.fighter.growthId];
+    const st = statsAtLevel(verified.fighter, verified.level);
+
+    drawFighterThumb(challengePreviewCanvas, verified.fighter, 1.35);
+    challengePreviewName.textContent = `挑戰對手：${ch.name} Lv.${verified.level}`;
+    challengePreviewMeta.textContent = `定位：${ch.role} ｜ 配色 #${verified.fighter.paletteId} ｜ 成長：${gr.name}`;
+    challengePreviewStats.textContent = `HP ${st.hp} / ATK ${st.atk} / DEF ${st.def}`;
+    const cmds = ['防+前+攻', '防+上+攻', '防+下+攻'] as const;
+    challengePreviewMoves.innerHTML = verified.fighter.moves
+      .map((slot, idx) => {
+        const sp = getSpecial(verified.fighter.characterId, slot);
+        return `<div><strong>${cmds[idx]}</strong> ${sp.name}（${sp.kind}，冷卻 ${sp.cooldownSec}s）</div>`;
+      })
+      .join('');
+
+    challengePickP1.innerHTML = '';
+    for (const f of collection) {
+      const fch = CHARACTERS[f.characterId];
+      const opt = document.createElement('option');
+      opt.value = f.id;
+      opt.textContent = `${fch.name} Lv.${f.level} (色#${f.paletteId})`;
+      challengePickP1.appendChild(opt);
+    }
+    if (selectedId && collection.some((f) => f.id === selectedId)) {
+      challengePickP1.value = selectedId;
+    }
+    btnStartChallenge.disabled = collection.length === 0;
+  }
+
   function switchView(next: ViewId): void {
     if (activeView === 'scan' && next !== 'scan') {
       stopCamera();
@@ -251,6 +332,7 @@ async function main(): Promise<void> {
 
   function renderDetail(f: OwnedFighter | null): void {
     resetDeleteConfirm();
+    hideQrExport();
     if (!f) {
       detailCard.style.display = 'none';
       return;
@@ -404,10 +486,69 @@ async function main(): Promise<void> {
     }
   }
 
-  async function startBattle(): Promise<void> {
-    const mode = (modeSelect.value === 'pvp' ? 'pvp' : 'cpu') as GameMode;
-    const rule = (ruleSelect.value === 'fair' ? 'fair' : 'free') as LevelRule;
-    const p1 = collection.find((f) => f.id === pickP1.value);
+  async function handleChallengeCard(cardText: string): Promise<void> {
+    if (!serverSource) {
+      setScanStatus('本機開發模式不支援挑戰卡驗證，請連接伺服器模式。', 'error');
+      return;
+    }
+    setScanStatus('正在驗證挑戰卡…');
+    try {
+      const verified = await serverSource.verifyChallengeCard(cardText);
+      clearNetworkError();
+      renderChallengePreview(cardText, verified);
+      setScanStatus('挑戰卡驗證成功！請選擇我方角色後開始挑戰。', 'ok');
+    } catch (err) {
+      hideChallengePreview();
+      const msg = err instanceof Error ? err.message : String(err);
+      setScanStatus(msg, 'error');
+      showNetworkError(msg, () => handleChallengeCard(cardText), err);
+    }
+  }
+
+  async function handleTransferCode(codeText: string): Promise<void> {
+    if (!serverSource) {
+      setScanStatus('本機開發模式不支援搬家碼，請連接伺服器模式。', 'error');
+      return;
+    }
+    setScanStatus('正在兌換搬家碼…');
+    try {
+      const fighter = await serverSource.redeemTransferCode(codeText);
+      clearNetworkError();
+      selectedId = fighter.id;
+      await refreshCollection();
+      const ch = CHARACTERS[fighter.characterId];
+      setScanStatus(`成功接收搬家角色：${ch.name} Lv.${fighter.level}！`, 'ok');
+      switchView('home');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setScanStatus(msg, 'error');
+      showNetworkError(msg, undefined, err);
+    }
+  }
+
+  async function handleDecodedQr(raw: string | Uint8Array): Promise<void> {
+    const classified = classifyQrPayload(raw);
+    if (classified.kind === 'challenge') {
+      await handleChallengeCard(classified.text);
+      return;
+    }
+    if (classified.kind === 'transfer') {
+      await handleTransferCode(classified.text);
+      return;
+    }
+    await handleScannedHash(hashQrPayload(classified.raw));
+  }
+
+  async function startBattle(challengeCardOverride?: string | null): Promise<void> {
+    const challengeCard = challengeCardOverride ?? null;
+    const mode: GameMode = challengeCard
+      ? 'cpu'
+      : ((modeSelect.value === 'pvp' ? 'pvp' : 'cpu') as GameMode);
+    const rule = (
+      challengeCard ? (challengeRule.value === 'fair' ? 'fair' : 'free') : (ruleSelect.value === 'fair' ? 'fair' : 'free')
+    ) as LevelRule;
+    const p1Id = challengeCard ? challengePickP1.value : pickP1.value;
+    const p1 = collection.find((f) => f.id === p1Id);
     if (!p1) {
       battleSetupMsg.textContent = '請先選擇 1P 格鬥家。';
       return;
@@ -416,6 +557,7 @@ async function main(): Promise<void> {
     activeMode = mode;
     activeP1Id = p1.id;
     activeServerMatchId = null;
+    activeChallengeCard = challengeCard;
     recordedInputs = [];
     settledThisMatch = false;
     settlementPanel.classList.remove('visible');
@@ -432,7 +574,7 @@ async function main(): Promise<void> {
       p2Config = { fighter: p2, level: rule === 'fair' ? 15 : p2.level };
     } else if (serverSource) {
       try {
-        const started = await serverSource.startCpuMatch(p1.id, rule);
+        const started = await serverSource.startCpuMatch(p1.id, rule, challengeCard ?? undefined);
         clearNetworkError();
         activeServerMatchId = started.matchId;
         seed = started.seed;
@@ -441,7 +583,7 @@ async function main(): Promise<void> {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         battleSetupMsg.textContent = msg;
-        showNetworkError(msg, startBattle, err);
+        showNetworkError(msg, () => startBattle(challengeCard), err);
         return;
       }
     } else if (import.meta.env.DEV) {
@@ -452,13 +594,23 @@ async function main(): Promise<void> {
       };
     }
 
+    if (activeView !== 'battle') {
+      switchView('battle');
+    }
+
     arenaWrap.style.display = 'flex';
     setInBattleClass(true);
+    hitFx = createHitFxState();
     matchState = createMatch({
       fighters: [p1Config, p2Config],
       seed,
     });
     matchSeed += 1;
+
+    // Request fullscreen on mobile/touch viewports when available (non-blocking)
+    if (window.matchMedia('(pointer: coarse)').matches && document.documentElement.requestFullscreen) {
+      void document.documentElement.requestFullscreen().catch(() => {});
+    }
 
     controlsHint.textContent =
       mode === 'cpu'
@@ -557,11 +709,87 @@ async function main(): Promise<void> {
   navBtns.battle.addEventListener('click', () => switchView('battle'));
   emptyScanBtn.addEventListener('click', () => switchView('scan'));
   homeScanBtn.addEventListener('click', () => switchView('scan'));
+  btnSampleStart.addEventListener('click', () => void handleScannedHash(SAMPLE_QR_HASH));
+  btnScanSample.addEventListener('click', () => void handleScannedHash(SAMPLE_QR_HASH));
+
+  optShake.addEventListener('change', () => {
+    feedbackSettings.screenShake = optShake.checked;
+  });
+  optVibrate.addEventListener('change', () => {
+    feedbackSettings.haptics = optVibrate.checked;
+  });
 
   detailBattleBtn.addEventListener('click', () => {
     switchView('battle');
     if (selectedId) pickP1.value = selectedId;
   });
+
+  detailChallengeBtn.addEventListener('click', async () => {
+    if (!selectedId) return;
+    if (!serverSource) {
+      showNetworkError('本機開發模式不支援產生挑戰卡，請連接伺服器模式。');
+      return;
+    }
+    const f = collection.find((c) => c.id === selectedId);
+    if (!f) return;
+    try {
+      const card = await serverSource.createChallengeCard(f.id);
+      clearNetworkError();
+      const ch = CHARACTERS[f.characterId];
+      qrExportTitle.textContent = `挑戰卡 QR（${ch.name} Lv.${f.level}）— 可公開分享給朋友挑戰`;
+      qrExportWarning.style.display = 'none';
+      qrExportWarning.textContent = '';
+      renderQrToCanvas(qrExportCanvas, card, 240);
+      qrExportText.value = card;
+      qrExportFilename = `challenge-${ch.code}-lv${f.level}.png`;
+      qrExportMsg.textContent = '';
+      qrExportPanel.style.display = 'flex';
+    } catch (err) {
+      showNetworkError(err instanceof Error ? err.message : String(err), undefined, err);
+    }
+  });
+
+  detailTransferBtn.addEventListener('click', async () => {
+    if (!selectedId) return;
+    if (!serverSource) {
+      showNetworkError('本機開發模式不支援產生搬家碼，請連接伺服器模式。');
+      return;
+    }
+    const f = collection.find((c) => c.id === selectedId);
+    if (!f) return;
+    try {
+      const { code } = await serverSource.createTransferCode(f.id);
+      clearNetworkError();
+      const ch = CHARACTERS[f.characterId];
+      qrExportTitle.textContent = `搬家碼 QR（${ch.name} Lv.${f.level}）`;
+      qrExportWarning.textContent =
+        '⚠️ 私人搬家碼，請勿給別人！掃描兌換後此角色會從本帳號移出。24 小時有效，重新產生會使舊碼作廢。';
+      qrExportWarning.style.display = 'block';
+      renderQrToCanvas(qrExportCanvas, code, 240);
+      qrExportText.value = code;
+      qrExportFilename = `transfer-${ch.code}-lv${f.level}.png`;
+      qrExportMsg.textContent = '';
+      qrExportPanel.style.display = 'flex';
+    } catch (err) {
+      showNetworkError(err instanceof Error ? err.message : String(err), undefined, err);
+    }
+  });
+
+  qrExportDownload.addEventListener('click', () => {
+    downloadCanvasPng(qrExportCanvas, qrExportFilename);
+  });
+
+  qrExportCopy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(qrExportText.value);
+      qrExportMsg.textContent = '已複製到剪貼簿！';
+    } catch {
+      qrExportText.select();
+      qrExportMsg.textContent = '已選取文字，請手動複製。';
+    }
+  });
+
+  qrExportClose.addEventListener('click', () => hideQrExport());
 
   detailDeleteBtn.addEventListener('click', () => {
     if (!selectedId) return;
@@ -598,9 +826,9 @@ async function main(): Promise<void> {
     btnStartCam.style.display = 'none';
     btnStopCam.style.display = 'inline-block';
     try {
-      await cameraScanner.start((hash) => {
+      await cameraScanner.start((bytes) => {
         stopCamera();
-        void handleScannedHash(hash);
+        void handleDecodedQr(bytes);
       });
       setScanStatus('請將鏡頭對準 QRCode…');
     } catch (err) {
@@ -625,11 +853,37 @@ async function main(): Promise<void> {
         setScanStatus('圖片中找不到 QRCode，請換一張更清晰的照片。', 'error');
         return;
       }
-      const hash = hashQrPayload(decoded);
-      await handleScannedHash(hash);
+      await handleDecodedQr(decoded);
     } catch (err) {
       setScanStatus(err instanceof Error ? err.message : String(err), 'error');
     }
+  });
+
+  btnCardPaste.addEventListener('click', () => {
+    const text = inputCardPaste.value.trim();
+    if (text.length === 0) {
+      setScanStatus('請貼上挑戰卡 (QRFC1:) 或搬家碼 (QRFM1:) 文字。', 'error');
+      return;
+    }
+    const classified = classifyQrPayload(text);
+    if (classified.kind === 'scan') {
+      setScanStatus('僅接受以 QRFC1: 開頭的挑戰卡或 QRFM1: 開頭的搬家碼。', 'error');
+      return;
+    }
+    inputCardPaste.value = '';
+    void handleDecodedQr(text);
+  });
+
+  btnStartChallenge.addEventListener('click', () => {
+    if (!pendingChallengeCard) return;
+    const card = pendingChallengeCard.raw;
+    hideChallengePreview();
+    void startBattle(card);
+  });
+
+  btnCancelChallenge.addEventListener('click', () => {
+    hideChallengePreview();
+    setScanStatus('已取消挑戰。');
   });
 
   btnDevScan.addEventListener('click', () => {
@@ -638,14 +892,13 @@ async function main(): Promise<void> {
       setScanStatus('請輸入至少 1 個字元。', 'error');
       return;
     }
-    const hash = hashQrPayload(text);
     inputDevText.value = '';
-    void handleScannedHash(hash);
+    void handleDecodedQr(text);
   });
 
   modeSelect.addEventListener('change', () => syncBattlePickers());
-  btnStartMatch.addEventListener('click', () => void startBattle());
-  btnRematch.addEventListener('click', () => void startBattle());
+  btnStartMatch.addEventListener('click', () => void startBattle(null));
+  btnRematch.addEventListener('click', () => void startBattle(activeChallengeCard));
   btnBackHome.addEventListener('click', () => {
     matchState = null;
     arenaWrap.style.display = 'none';
@@ -663,28 +916,38 @@ async function main(): Promise<void> {
     lastTime = now;
     accumulator += frameDt;
 
-    while (accumulator >= FIXED_DT_MS) {
-      if (activeView === 'battle' && matchState !== null) {
-        if (matchState.winner === null) {
-          const [kbA, kbB] = keyboard.readPlayerInputs(activeMode);
-          const inA = kbA | touch.readInput();
-          if (activeMode === 'cpu') {
-            recordedInputs.push(inA);
+    // Hitstop freezes sim sampling & rendering advancement for ~4 frames without altering replay inputs
+    if (hitFx.hitstopFrames > 0) {
+      hitFx.hitstopFrames -= 1;
+      accumulator = 0;
+    } else {
+      while (accumulator >= FIXED_DT_MS) {
+        if (activeView === 'battle' && matchState !== null) {
+          if (matchState.winner === null) {
+            const [kbA, kbB] = keyboard.readPlayerInputs(activeMode);
+            const inA = kbA | touch.readInput(matchState.fighters[0].facing);
+            if (activeMode === 'cpu') {
+              recordedInputs.push(inA);
+            }
+            const inB = activeMode === 'cpu' ? cpuInput(matchState, 1) : kbB;
+            const prevState = matchState;
+            matchState = step(matchState, [inA, inB]);
+            recordHitFx(hitFx, prevState, matchState, feedbackSettings);
+            if (matchState.winner !== null) {
+              void settleBattleIfNeeded(matchState);
+            }
+          } else {
+            matchState = step(matchState, [0, 0]);
           }
-          const inB = activeMode === 'cpu' ? cpuInput(matchState, 1) : kbB;
-          matchState = step(matchState, [inA, inB]);
-          if (matchState.winner !== null) {
-            void settleBattleIfNeeded(matchState);
-          }
-        } else {
-          matchState = step(matchState, [0, 0]);
+          touch.updateSpecialLabels(matchState.fighters[0]);
         }
+        accumulator -= FIXED_DT_MS;
       }
-      accumulator -= FIXED_DT_MS;
     }
 
     if (activeView === 'battle' && matchState !== null) {
-      renderMatch(ctx, matchState, assets);
+      tickHitFx(hitFx);
+      renderMatch(ctx, matchState, assets, hitFx);
     }
 
     requestAnimationFrame(loop);

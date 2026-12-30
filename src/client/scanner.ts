@@ -171,7 +171,7 @@ export class CameraQrScanner {
     }
   }
 
-  async start(onHash: (hash: string) => void): Promise<void> {
+  async start(onPayload: (bytes: Uint8Array) => void): Promise<void> {
     this.stop();
     const myRun = ++this.runId;
 
@@ -234,9 +234,8 @@ export class CameraQrScanner {
           const frame = this.ctx.getImageData(0, 0, w, h);
           const decodedBytes = decodeQrBytesFromImageData(frame.data, w, h);
           if (decodedBytes !== null) {
-            const hash = hashQrPayload(decodedBytes);
             this.stop();
-            onHash(hash);
+            onPayload(decodedBytes);
             return;
           }
         }

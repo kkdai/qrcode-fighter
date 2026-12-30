@@ -30,6 +30,142 @@ export type RenderAssets = {
   effects: LoadedEffects | null;
 };
 
+export type HitSpark = {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  color: string;
+};
+
+export type DamageNumber = {
+  x: number;
+  y: number;
+  z: number;
+  value: number;
+  heavy: boolean;
+  life: number;
+  maxLife: number;
+};
+
+export type HitFxState = {
+  flashTicks: [number, number];
+  sparks: HitSpark[];
+  damageNumbers: DamageNumber[];
+  shakeTicks: number;
+  shakeMag: number;
+  hitstopFrames: number;
+};
+
+export type FeedbackSettings = {
+  screenShake: boolean;
+  haptics: boolean;
+};
+
+export function createHitFxState(): HitFxState {
+  return {
+    flashTicks: [0, 0],
+    sparks: [],
+    damageNumbers: [],
+    shakeTicks: 0,
+    shakeMag: 0,
+    hitstopFrames: 0,
+  };
+}
+
+export function recordHitFx(
+  fx: HitFxState,
+  prev: MatchState,
+  next: MatchState,
+  settings: FeedbackSettings,
+): void {
+  let anyHit = false;
+  let maxHeavy = false;
+
+  for (const idx of [0, 1] as const) {
+    const pF = prev.fighters[idx];
+    const nF = next.fighters[idx];
+    const dmg = pF.hp - nF.hp;
+    if (dmg <= 0) continue;
+
+    anyHit = true;
+    const knockedDown = nF.action === 'fall' || nF.action === 'ko';
+    const heavy = knockedDown || dmg >= 65;
+    if (heavy) maxHeavy = true;
+
+    fx.flashTicks[idx] = heavy ? 6 : 4;
+    fx.damageNumbers.push({
+      x: nF.x,
+      y: nF.y + 6500,
+      z: nF.z,
+      value: dmg,
+      heavy,
+      life: 32,
+      maxLife: 32,
+    });
+
+    const sparkCount = heavy ? 9 : 5;
+    for (let s = 0; s < sparkCount; s += 1) {
+      const angle = (Math.PI * 2 * s) / sparkCount + (next.tick % 7) * 0.2;
+      const spd = heavy ? 340 : 220;
+      fx.sparks.push({
+        x: nF.x,
+        y: nF.y + 4200,
+        z: nF.z,
+        vx: Math.round(Math.cos(angle) * spd),
+        vy: Math.round(Math.sin(angle) * spd),
+        life: heavy ? 14 : 10,
+        maxLife: heavy ? 14 : 10,
+        color: s % 2 === 0 ? '#fde047' : '#fb923c',
+      });
+    }
+
+    // Haptic vibration (gracefully ignored if unsupported or disabled)
+    if (settings.haptics && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        if (idx === 0) {
+          navigator.vibrate(knockedDown ? 120 : 40);
+        } else {
+          navigator.vibrate(15);
+        }
+      } catch {
+        // Ignore vibrate errors
+      }
+    }
+  }
+
+  if (anyHit) {
+    fx.hitstopFrames = 4;
+    if (settings.screenShake) {
+      fx.shakeTicks = maxHeavy ? 10 : 5;
+      fx.shakeMag = maxHeavy ? 7 : 3;
+    }
+  }
+}
+
+export function tickHitFx(fx: HitFxState): void {
+  if (fx.flashTicks[0] > 0) fx.flashTicks[0] -= 1;
+  if (fx.flashTicks[1] > 0) fx.flashTicks[1] -= 1;
+  if (fx.shakeTicks > 0) fx.shakeTicks -= 1;
+
+  for (let i = fx.sparks.length - 1; i >= 0; i -= 1) {
+    const sp = fx.sparks[i]!;
+    sp.x += sp.vx;
+    sp.y += sp.vy;
+    sp.life -= 1;
+    if (sp.life <= 0) fx.sparks.splice(i, 1);
+  }
+  for (let i = fx.damageNumbers.length - 1; i >= 0; i -= 1) {
+    const dn = fx.damageNumbers[i]!;
+    dn.y += 140;
+    dn.life -= 1;
+    if (dn.life <= 0) fx.damageNumbers.splice(i, 1);
+  }
+}
+
 function worldToScreen(x: number, y: number, z: number): { sx: number; sy: number; groundY: number } {
   const sx = STAGE_MARGIN_X + (x / STAGE_MAX_X) * STAGE_DRAW_W;
   const groundY = FLOOR_TOP_Y + z / UNIT_PER_PX;
@@ -85,17 +221,7 @@ function drawTraps(ctx: CanvasRenderingContext2D, state: MatchState, effects: Lo
       const name = resolveTrapSpriteName(tr.characterId);
       const rect = effects.meta.items[name];
       if (rect) {
-        ctx.drawImage(
-          effects.image,
-          rect.x,
-          rect.y,
-          rect.w,
-          rect.h,
-          sx - 20,
-          groundY - 26,
-          40,
-          40,
-        );
+        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, sx - 20, groundY - 26, 40, 40);
       }
     } else {
       ctx.fillStyle = tr.armRemaining > 0 ? '#94a3b8' : '#f97316';
@@ -135,6 +261,7 @@ function drawFighter(
   label: string,
   labelOffsetY: number,
   sheet: LoadedSpriteSheet | null,
+  flashing: boolean,
 ): void {
   const { sx, sy, groundY } = worldToScreen(f.x, f.y, f.z);
   const bodyH = CHAR_HEIGHT / UNIT_PER_PX;
@@ -169,6 +296,9 @@ function drawFighter(
     ctx.imageSmoothingEnabled = false;
     ctx.translate(sx, sy);
     if (f.facing === -1) ctx.scale(-1, 1);
+    if (flashing) {
+      ctx.filter = 'brightness(3.5) contrast(1.2)';
+    }
     const scale = 1.2;
     ctx.drawImage(
       sheet.canvas,
@@ -183,9 +313,8 @@ function drawFighter(
     );
     ctx.restore();
   } else {
-    // Fallback while sprite is loading
     const palette = PALETTES[f.paletteId];
-    ctx.fillStyle = palette.primary;
+    ctx.fillStyle = flashing ? '#ffffff' : palette.primary;
     ctx.fillRect(sx - 18, sy - bodyH, 36, bodyH);
   }
   ctx.restore();
@@ -201,6 +330,33 @@ function drawFighter(
   ctx.textAlign = 'center';
   ctx.fillStyle = '#e2e8f0';
   ctx.fillText(labelText, labelX, labelY);
+}
+
+function drawHitFx(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
+  for (const sp of fx.sparks) {
+    const { sx, sy } = worldToScreen(sp.x, sp.y, sp.z);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, sp.life / sp.maxLife);
+    ctx.fillStyle = sp.color;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  for (const dn of fx.damageNumbers) {
+    const { sx, sy } = worldToScreen(dn.x, dn.y, dn.z);
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, (dn.life / dn.maxLife) * 1.4);
+    ctx.font = dn.heavy ? '900 24px system-ui, sans-serif' : '800 18px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#0f172a';
+    ctx.strokeText(`-${dn.value}`, sx, sy);
+    ctx.fillStyle = dn.heavy ? '#f97316' : '#fde047';
+    ctx.fillText(`-${dn.value}`, sx, sy);
+    ctx.restore();
+  }
 }
 
 function drawSpecialCooldowns(
@@ -231,7 +387,6 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
   const barH = 20;
   const barY = 20;
 
-  // P1 HP bar
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(24, barY, barW, barH);
   const ratioA = fA.maxHp > 0 ? fA.hp / fA.maxHp : 0;
@@ -247,7 +402,6 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
   ctx.fillText(`1P ${charA.name} Lv.${fA.level} (${fA.hp}/${fA.maxHp})`, 24, barY + 38);
   drawSpecialCooldowns(ctx, fA, 24, false);
 
-  // P2 HP bar
   const rightBarX = CANVAS_W - 24 - barW;
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(rightBarX, barY, barW, barH);
@@ -262,7 +416,6 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
   ctx.fillText(`2P ${charB.name} Lv.${fB.level} (${fB.hp}/${fB.maxHp})`, CANVAS_W - 24, barY + 38);
   drawSpecialCooldowns(ctx, fB, CANVAS_W - 24, true);
 
-  // Countdown timer
   const remainingTicks = Math.max(0, MAX_TICKS - state.tick);
   const seconds = Math.ceil(remainingTicks / TICKS_PER_SECOND);
   ctx.fillStyle = '#0f172a';
@@ -291,7 +444,7 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
 
     ctx.font = '16px system-ui, sans-serif';
     ctx.fillStyle = '#cbd5e1';
-    ctx.fillText(`${reasonText} — 按「重新開始」再戰一場`, CANVAS_W / 2, 236);
+    ctx.fillText(`${reasonText} — 按「再戰一場」再戰一場`, CANVAS_W / 2, 236);
   }
 }
 
@@ -299,7 +452,15 @@ export function renderMatch(
   ctx: CanvasRenderingContext2D,
   state: MatchState,
   assets: RenderAssets,
+  fx?: HitFxState,
 ): void {
+  ctx.save();
+  if (fx && fx.shakeTicks > 0) {
+    const ox = ((fx.shakeTicks % 2 === 0 ? 1 : -1) * fx.shakeMag);
+    const oy = ((fx.shakeTicks % 3 === 0 ? -1 : 1) * Math.ceil(fx.shakeMag * 0.6));
+    ctx.translate(ox, oy);
+  }
+
   drawStage(ctx);
   drawTraps(ctx, state, assets.effects);
 
@@ -313,21 +474,34 @@ export function renderMatch(
     label: string;
     labelOffsetY: number;
     sheet: LoadedSpriteSheet | null;
+    flashing: boolean;
   }> = [
-    { fighter: state.fighters[0], label: '1P', labelOffsetY: 0, sheet: assets.sheets[0] },
+    {
+      fighter: state.fighters[0],
+      label: '1P',
+      labelOffsetY: 0,
+      sheet: assets.sheets[0],
+      flashing: Boolean(fx && fx.flashTicks[0] > 0),
+    },
     {
       fighter: state.fighters[1],
       label: '2P',
       labelOffsetY: labelsOverlap ? -18 : 0,
       sheet: assets.sheets[1],
+      flashing: Boolean(fx && fx.flashTicks[1] > 0),
     },
   ];
   drawOrder.sort((a, b) => a.fighter.z - b.fighter.z);
 
   for (const item of drawOrder) {
-    drawFighter(ctx, item.fighter, item.label, item.labelOffsetY, item.sheet);
+    drawFighter(ctx, item.fighter, item.label, item.labelOffsetY, item.sheet, item.flashing);
   }
 
   drawProjectiles(ctx, state, assets.effects);
+  if (fx) {
+    drawHitFx(ctx, fx);
+  }
+  ctx.restore();
+
   drawHud(ctx, state);
 }

@@ -1,3 +1,4 @@
+import { SAMPLE_QR_HASH } from '../gen/generate.ts';
 import { applyXp, statsAtLevel, XP_DRAW, XP_LOSS, XP_WIN } from '../gen/growth.ts';
 import type { Fighter, OwnedFighter } from '../gen/types.ts';
 import {
@@ -8,6 +9,7 @@ import {
   MAX_SIGNUPS_PER_IP_PER_DAY,
   SIGNUP_BONUS,
   StoreError,
+  TRANSFER_TTL_MS,
   taipeiDateString,
 } from './store.ts';
 import type {
@@ -17,6 +19,7 @@ import type {
   MatchSettledResult,
   PlayerRecord,
   Store,
+  TransferRecord,
 } from './store.ts';
 
 function cloneFighter(f: OwnedFighter): OwnedFighter {
@@ -32,6 +35,9 @@ export class MemoryStore implements Store {
   private readonly tokenIndex = new Map<string, string>(); // tokenHash -> playerId
   private readonly ledgers = new Map<string, LedgerEntry[]>(); // playerId -> entries
   private readonly fighters = new Map<string, OwnedFighter[]>(); // playerId -> owned fighters
+  private readonly rescanGrants = new Map<string, { freeRescan: boolean; epoch: number }>(); // `${playerId}:${qrHash}`
+  private readonly transfers = new Map<string, TransferRecord>(); // codeHash -> record
+  private readonly activeFighterTransfer = new Map<string, string>(); // `${playerId}:${fighterId}` -> codeHash
   private readonly matches = new Map<string, MatchRecord>(); // matchId -> record
   private readonly ipSignups = new Map<string, number>(); // `${ipHash}:${date}` -> count
   private readonly locks = new Map<string, Promise<void>>();
@@ -190,16 +196,22 @@ export class MemoryStore implements Store {
         throw new StoreError('collection_full', 409);
       }
 
-      const consumeKey = `scan:${params.playerId}:${params.qrHash}`;
-      const alreadyConsumed = this.hasIdempotencyKey(params.playerId, consumeKey);
+      const isSampleQr = params.qrHash === SAMPLE_QR_HASH;
+      const grantKey = `${params.playerId}:${params.qrHash}`;
+      const grant = this.rescanGrants.get(grantKey) ?? { freeRescan: false, epoch: 0 };
       let charged = false;
 
-      if (!alreadyConsumed) {
+      if (!isSampleQr && !grant.freeRescan) {
         if (balance < 1) {
           throw new StoreError('insufficient_scans', 402);
         }
+        const consumeKey =
+          grant.epoch === 0
+            ? `scan:${params.playerId}:${params.qrHash}`
+            : `scan:${params.playerId}:${params.qrHash}:${grant.epoch}`;
         this.appendLedger(params.playerId, 'consume', -1, consumeKey, params.nowMs);
         balance = this.computeBalance(params.playerId);
+        this.rescanGrants.set(grantKey, { freeRescan: true, epoch: grant.epoch });
         charged = true;
       }
 
@@ -234,8 +246,19 @@ export class MemoryStore implements Store {
       this.fighters.set(playerId, next);
       const p = this.players.get(playerId);
       if (p) p.fighterCount = next.length;
+      const oldCode = this.activeFighterTransfer.get(`${playerId}:${fighterId}`);
+      if (oldCode) {
+        this.transfers.delete(oldCode);
+        this.activeFighterTransfer.delete(`${playerId}:${fighterId}`);
+      }
       return true;
     });
+  }
+
+  async getFighter(playerId: string, fighterId: string): Promise<OwnedFighter | null> {
+    const list = this.fighters.get(playerId) ?? [];
+    const found = list.find((f) => f.id === fighterId);
+    return found ? cloneFighter(found) : null;
   }
 
   async createMatchRecord(params: {
@@ -245,6 +268,7 @@ export class MemoryStore implements Store {
     mode: MatchMode;
     seed: number;
     cpuFighter: Fighter;
+    cpuLevel?: number;
     nowMs: number;
   }): Promise<MatchRecord> {
     return this.withLock(`player:${params.playerId}`, () => {
@@ -270,6 +294,7 @@ export class MemoryStore implements Store {
       }
 
       const level = params.mode === 'fair' ? 15 : playerFighter.level;
+      const cpuLevel = params.mode === 'fair' ? 15 : (params.cpuLevel ?? level);
       const expiresAt = params.nowMs + MATCH_TTL_MS;
       const record: MatchRecord = {
         matchId: params.matchId,
@@ -298,7 +323,7 @@ export class MemoryStore implements Store {
               base: { ...params.cpuFighter.base },
               growthId: params.cpuFighter.growthId,
             },
-            level,
+            level: cpuLevel,
           },
         ],
         createdAt: params.nowMs,
@@ -368,6 +393,103 @@ export class MemoryStore implements Store {
         );
       }
       return structuredClone(settled);
+    });
+  }
+
+  async createTransferCode(params: {
+    playerId: string;
+    fighterId: string;
+    codeHash: string;
+    nowMs: number;
+  }): Promise<{ expiresAt: number }> {
+    return this.withLock('transfers', () => {
+      const list = this.fighters.get(params.playerId) ?? [];
+      const target = list.find((f) => f.id === params.fighterId);
+      if (!target) {
+        throw new StoreError('fighter_not_found', 404);
+      }
+
+      const key = `${params.playerId}:${params.fighterId}`;
+      const prevHash = this.activeFighterTransfer.get(key);
+      if (prevHash) {
+        this.transfers.delete(prevHash);
+      }
+
+      const expiresAt = params.nowMs + TRANSFER_TTL_MS;
+      this.transfers.set(params.codeHash, {
+        codeHash: params.codeHash,
+        fromPlayerId: params.playerId,
+        fighterId: params.fighterId,
+        qrHash: target.qrHash,
+        createdAt: params.nowMs,
+        expiresAt,
+        redeemedBy: null,
+      });
+      this.activeFighterTransfer.set(key, params.codeHash);
+      return { expiresAt };
+    });
+  }
+
+  async redeemTransferCode(params: {
+    toPlayerId: string;
+    codeHash: string;
+    nowMs: number;
+  }): Promise<{ fighter: OwnedFighter }> {
+    return this.withLock('transfers', () => {
+      const rec = this.transfers.get(params.codeHash);
+      if (!rec) {
+        throw new StoreError('transfer_not_found', 404);
+      }
+      if (rec.redeemedBy !== null) {
+        throw new StoreError('transfer_already_redeemed', 409);
+      }
+      if (params.nowMs > rec.expiresAt) {
+        throw new StoreError('transfer_expired', 410);
+      }
+      if (rec.fromPlayerId === params.toPlayerId) {
+        throw new StoreError('cannot_redeem_own_transfer', 400);
+      }
+
+      const fromList = this.fighters.get(rec.fromPlayerId) ?? [];
+      const fighterIdx = fromList.findIndex((f) => f.id === rec.fighterId);
+      if (fighterIdx < 0) {
+        throw new StoreError('fighter_not_found', 404);
+      }
+
+      const toList = this.fighters.get(params.toPlayerId) ?? [];
+      if (toList.some((f) => f.qrHash === rec.qrHash)) {
+        // Target already owns same qrHash: reject, code NOT invalidated
+        throw new StoreError('already_owned', 409);
+      }
+      if (toList.length >= MAX_COLLECTION_SIZE) {
+        // Target collection full: reject, code NOT invalidated
+        throw new StoreError('collection_full', 409);
+      }
+
+      // Move fighter atomically from source to target
+      const [sourceFighter] = fromList.splice(fighterIdx, 1);
+      this.fighters.set(rec.fromPlayerId, fromList);
+      const fromPlayer = this.players.get(rec.fromPlayerId);
+      if (fromPlayer) fromPlayer.fighterCount = fromList.length;
+
+      // Clear source's free-rescan grant & increment epoch so source pays -1 if rescanning original QR
+      const fromGrantKey = `${rec.fromPlayerId}:${rec.qrHash}`;
+      const prevGrant = this.rescanGrants.get(fromGrantKey) ?? { freeRescan: false, epoch: 0 };
+      this.rescanGrants.set(fromGrantKey, { freeRescan: false, epoch: prevGrant.epoch + 1 });
+
+      const moved: OwnedFighter = {
+        ...cloneFighter(sourceFighter!),
+        playerId: params.toPlayerId,
+      };
+      toList.push(moved);
+      this.fighters.set(params.toPlayerId, toList);
+      const toPlayer = this.players.get(params.toPlayerId);
+      if (toPlayer) toPlayer.fighterCount = toList.length;
+
+      rec.redeemedBy = params.toPlayerId;
+      this.activeFighterTransfer.delete(`${rec.fromPlayerId}:${rec.fighterId}`);
+
+      return { fighter: cloneFighter(moved) };
     });
   }
 

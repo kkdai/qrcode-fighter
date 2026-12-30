@@ -6,6 +6,12 @@ import { extname, normalize, resolve } from 'node:path';
 import { generateFighter, qrHash } from '../gen/generate.ts';
 import { cpuInput, createMatch, MAX_TICKS, step, TICKS_PER_SECOND } from '../sim/index.ts';
 import type { Input } from '../sim/index.ts';
+import {
+  createChallengeCard,
+  generateTransferCode,
+  isValidTransferCodeFormat,
+  verifyChallengeCard,
+} from './cards.ts';
 import { StoreError } from './store.ts';
 import type { MatchMode, Store } from './store.ts';
 
@@ -260,6 +266,63 @@ export function createRequestHandler(
         return jsonResponse(200, { deleted: true });
       }
 
+      const challengeCardMatch = /^\/api\/fighters\/([^/]+)\/challenge-card$/.exec(pathname);
+      if (method === 'POST' && challengeCardMatch) {
+        const playerId = await requireAuth(req.headers);
+        const fighterId = decodeAndValidateId(challengeCardMatch[1]!);
+        const owned = await store.getFighter(playerId, fighterId);
+        if (!owned) {
+          throw new HttpError(404, 'fighter_not_found');
+        }
+        const card = createChallengeCard(owned, genSecret, now());
+        return jsonResponse(200, { card });
+      }
+
+      if (method === 'POST' && pathname === '/api/challenge-cards/verify') {
+        await requireAuth(req.headers);
+        const body = parseJsonBody(req.rawBody, req.bodyTooLarge) as Record<string, unknown>;
+        const snapshot = verifyChallengeCard(body?.card, genSecret);
+        if (!snapshot) {
+          throw new HttpError(400, 'invalid_challenge_card');
+        }
+        return jsonResponse(200, {
+          fighter: snapshot.fighter,
+          level: snapshot.level,
+          exportedAt: snapshot.exportedAt,
+        });
+      }
+
+      const transferCodeMatch = /^\/api\/fighters\/([^/]+)\/transfer-code$/.exec(pathname);
+      if (method === 'POST' && transferCodeMatch) {
+        const playerId = await requireAuth(req.headers);
+        const fighterId = decodeAndValidateId(transferCodeMatch[1]!);
+        const code = generateTransferCode();
+        const codeHash = sha256Hex(code);
+        const { expiresAt } = await store.createTransferCode({
+          playerId,
+          fighterId,
+          codeHash,
+          nowMs: now(),
+        });
+        return jsonResponse(201, { code, expiresAt });
+      }
+
+      if (method === 'POST' && pathname === '/api/transfers/redeem') {
+        const playerId = await requireAuth(req.headers);
+        const body = parseJsonBody(req.rawBody, req.bodyTooLarge) as Record<string, unknown>;
+        const code = body?.code;
+        if (!isValidTransferCodeFormat(code)) {
+          throw new HttpError(400, 'invalid_transfer_code');
+        }
+        const codeHash = sha256Hex(code);
+        const { fighter } = await store.redeemTransferCode({
+          toPlayerId: playerId,
+          codeHash,
+          nowMs: now(),
+        });
+        return jsonResponse(200, { fighter });
+      }
+
       if (method === 'POST' && pathname === '/api/matches') {
         const playerId = await requireAuth(req.headers);
         const body = parseJsonBody(req.rawBody, req.bodyTooLarge) as Record<string, unknown>;
@@ -274,8 +337,20 @@ export function createRequestHandler(
 
         const matchId = `m_${randomBytes(12).toString('hex')}`;
         const seed = (randomBytes(4).readUInt32BE(0) >>> 0) || 1;
-        const cpuHash = qrHash(`cpu:${matchId}:${seed}`);
-        const cpuFighter = generateFighter(cpuHash, genSecret);
+
+        let cpuFighter;
+        let cpuLevel: number | undefined;
+        if (body?.challengeCard !== undefined) {
+          const snapshot = verifyChallengeCard(body.challengeCard, genSecret);
+          if (!snapshot) {
+            throw new HttpError(400, 'invalid_challenge_card');
+          }
+          cpuFighter = snapshot.fighter;
+          cpuLevel = snapshot.level;
+        } else {
+          const cpuHash = qrHash(`cpu:${matchId}:${seed}`);
+          cpuFighter = generateFighter(cpuHash, genSecret);
+        }
 
         const rec = await store.createMatchRecord({
           matchId,
@@ -284,6 +359,7 @@ export function createRequestHandler(
           mode: mode as MatchMode,
           seed,
           cpuFighter,
+          cpuLevel,
           nowMs: now(),
         });
 

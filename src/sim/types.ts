@@ -140,6 +140,8 @@ export type FighterState = {
   action: ActionId;
   actionTick: number;
   hurtDuration: number;
+  pushbackVel: number;
+  pushbackTicks: number;
   comboHits: number;
   lastHitCastId: number;
   attackSeq: number;

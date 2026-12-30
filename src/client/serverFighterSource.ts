@@ -1,4 +1,4 @@
-import type { OwnedFighter, Stats } from '../gen/types.ts';
+import type { Fighter, OwnedFighter, Stats } from '../gen/types.ts';
 import type { Input, MatchFighterConfig } from '../sim/index.ts';
 import { STORAGE_WARNING_MSG } from './fighterSource.ts';
 import type { BattleXpResult, FighterSource, ScanResult, StorageLike } from './fighterSource.ts';
@@ -27,6 +27,17 @@ export type ServerBattleResult = BattleXpResult & {
   newStats: Stats;
 };
 
+export type VerifiedChallengeCard = {
+  fighter: Fighter;
+  level: number;
+  exportedAt: number;
+};
+
+export type TransferCodeResult = {
+  code: string;
+  expiresAt: number;
+};
+
 const ERROR_MESSAGES: Record<string, string> = {
   insufficient_scans: '掃描次數不足（每日 00:00 自動補至 3 次）。',
   collection_full: '收藏已達上限（100 名），請先刪除不需要的角色。',
@@ -37,6 +48,13 @@ const ERROR_MESSAGES: Record<string, string> = {
   match_not_finished: '對戰尚未分出勝負，無法結算經驗。',
   too_early: '對戰結算過快，正在自動重試…',
   unauthorized: '帳號驗證失效，請建立新帳號繼續遊玩。',
+  invalid_challenge_card: '無效或已遭竄改的挑戰卡。',
+  invalid_transfer_code: '搬家碼格式不正確。',
+  transfer_not_found: '找不到此搬家碼（可能已作廢或輸入錯誤）。',
+  transfer_already_redeemed: '此搬家碼已被兌換。',
+  transfer_expired: '此搬家碼已超過 24 小時有效期限。',
+  cannot_redeem_own_transfer: '無法兌換自己帳號產生的搬家碼。',
+  already_owned: '你的收藏中已經擁有此 QRCode 的角色，無法重複接收。',
 };
 
 export class ApiClientError extends Error {
@@ -209,10 +227,18 @@ export class ServerFighterSource implements FighterSource {
     throw new Error('Use startCpuMatch + submitCpuMatchResult for server-authoritative matches');
   }
 
-  async startCpuMatch(fighterId: string, mode: 'free' | 'fair'): Promise<ServerMatchStart> {
+  async startCpuMatch(
+    fighterId: string,
+    mode: 'free' | 'fair',
+    challengeCard?: string,
+  ): Promise<ServerMatchStart> {
+    const payload: Record<string, unknown> = { fighterId, mode };
+    if (challengeCard !== undefined) {
+      payload.challengeCard = challengeCard;
+    }
     const res = await this.authFetch('/api/matches', {
       method: 'POST',
-      body: JSON.stringify({ fighterId, mode }),
+      body: JSON.stringify(payload),
     });
     return (await res.json()) as ServerMatchStart;
   }
@@ -223,5 +249,39 @@ export class ServerFighterSource implements FighterSource {
       body: JSON.stringify({ inputs }),
     });
     return (await res.json()) as ServerBattleResult;
+  }
+
+  async createChallengeCard(fighterId: string): Promise<string> {
+    const res = await this.authFetch(
+      `/api/fighters/${encodeURIComponent(fighterId)}/challenge-card`,
+      { method: 'POST' },
+    );
+    const data = (await res.json()) as { card: string };
+    return data.card;
+  }
+
+  async verifyChallengeCard(card: string): Promise<VerifiedChallengeCard> {
+    const res = await this.authFetch('/api/challenge-cards/verify', {
+      method: 'POST',
+      body: JSON.stringify({ card }),
+    });
+    return (await res.json()) as VerifiedChallengeCard;
+  }
+
+  async createTransferCode(fighterId: string): Promise<TransferCodeResult> {
+    const res = await this.authFetch(
+      `/api/fighters/${encodeURIComponent(fighterId)}/transfer-code`,
+      { method: 'POST' },
+    );
+    return (await res.json()) as TransferCodeResult;
+  }
+
+  async redeemTransferCode(code: string): Promise<OwnedFighter> {
+    const res = await this.authFetch('/api/transfers/redeem', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+    const data = (await res.json()) as { fighter: OwnedFighter };
+    return data.fighter;
   }
 }

@@ -131,6 +131,8 @@ function createFighterState(
     action: 'idle',
     actionTick: 0,
     hurtDuration: 0,
+    pushbackVel: 0,
+    pushbackTicks: 0,
     comboHits: 0,
     lastHitCastId: -1,
     attackSeq: 0,
@@ -185,6 +187,10 @@ function enterAction(f: FighterState, action: ActionId, specialSlot: MoveSlot | 
   f.grabHit = false;
   if (ATTACK_ACTIONS.has(action)) {
     f.attackSeq += 1;
+  }
+  if (action !== 'hurt' && action !== 'defend') {
+    f.pushbackVel = 0;
+    f.pushbackTicks = 0;
   }
   if (action !== 'hurt') {
     f.comboHits = 0;
@@ -426,7 +432,13 @@ function updateFighterPreHit(
     } else if ((input & INPUT_DEFEND) === 0) {
       enterAction(next, 'idle');
     }
-    next.vx = 0;
+    if (next.action === 'defend' && next.pushbackTicks > 0) {
+      next.vx = next.pushbackVel;
+      next.pushbackTicks -= 1;
+      if (next.pushbackTicks === 0) next.pushbackVel = 0;
+    } else {
+      next.vx = 0;
+    }
     next.vz = 0;
   } else if (action === 'jump') {
     if ((pressed & INPUT_ATTACK) !== 0 && !next.usedAirAttack) {
@@ -438,14 +450,28 @@ function updateFighterPreHit(
     const inLunge = spec.activeRange !== null && next.actionTick <= spec.activeRange[1];
     next.vx = inLunge ? next.facing * (spec.lungeSpeedX ?? 0) : 0;
     next.vz = 0;
+  } else if (action === 'jab2') {
+    // Forward step 900 units total across 4-tick startup (4 x 225 = 900)
+    next.vx = next.actionTick < 4 ? next.facing * 225 : 0;
+    next.vz = 0;
+  } else if (action === 'jab3') {
+    // Forward step 900 units total across first 6 startup ticks (6 x 150 = 900)
+    next.vx = next.actionTick < 6 ? next.facing * 150 : 0;
+    next.vz = 0;
+  } else if (action === 'hurt') {
+    if (next.pushbackTicks > 0) {
+      next.vx = next.pushbackVel;
+      next.pushbackTicks -= 1;
+      if (next.pushbackTicks === 0) next.pushbackVel = 0;
+    } else {
+      next.vx = 0;
+    }
+    next.vz = 0;
   } else if (action === 'special') {
     // Handled below
   } else if (
     action === 'jab1' ||
-    action === 'jab2' ||
-    action === 'jab3' ||
     action === 'airLand' ||
-    action === 'hurt' ||
     action === 'down' ||
     action === 'getup' ||
     action === 'ko' ||
@@ -602,6 +628,7 @@ type HitEvent = {
   ignoreGuard: boolean;
   ignoreShield: boolean;
   segmentIndex?: number;
+  skipPushback?: boolean;
   isGrabConnect?: boolean;
 };
 
@@ -659,6 +686,8 @@ function checkFighterHit(attacker: FighterState, defender: FighterState): HitEve
       ignoreGuard: false,
       ignoreShield: false,
       segmentIndex: seg,
+      // Only push back on the final segment of multi-hit specials so flurries connect fully
+      skipPushback: hits > 1 && seg < hits - 1,
     };
   }
 
@@ -758,7 +787,19 @@ function applyHit(defender: FighterState, hit: HitEvent): void {
     return;
   }
 
-  if (guarded || shielded) {
+  if (guarded) {
+    // Guarded hit slides defender back 500 units over 5 ticks (5 x 100)
+    const pushDir: Facing =
+      defender.x > hit.attackerX
+        ? 1
+        : defender.x < hit.attackerX
+          ? -1
+          : hit.attackerFacing;
+    defender.pushbackVel = pushDir * 100;
+    defender.pushbackTicks = 5;
+    return;
+  }
+  if (shielded) {
     return;
   }
 
@@ -793,10 +834,21 @@ function applyHit(defender: FighterState, hit: HitEvent): void {
     defender.vz = 0;
   } else {
     const stunTicks = hit.effect.type === 'stun' ? hit.effect.ticks : 18;
+    const pushDir: Facing =
+      defender.x > hit.attackerX
+        ? 1
+        : defender.x < hit.attackerX
+          ? -1
+          : hit.attackerFacing;
     enterAction(defender, 'hurt');
     defender.hurtDuration = stunTicks;
     defender.comboHits = nextComboHits;
     defender.lastHitCastId = hit.castId;
+    // Unblocked hit slides defender back 900 units over 6 ticks (6 x 150)
+    if (!hit.skipPushback) {
+      defender.pushbackVel = pushDir * 150;
+      defender.pushbackTicks = 6;
+    }
     defender.vx = 0;
     defender.vz = 0;
   }

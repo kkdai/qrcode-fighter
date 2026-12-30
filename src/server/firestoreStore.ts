@@ -1,4 +1,5 @@
 import { Firestore } from '@google-cloud/firestore';
+import { SAMPLE_QR_HASH } from '../gen/generate.ts';
 import { applyXp, statsAtLevel, XP_DRAW, XP_LOSS, XP_WIN } from '../gen/growth.ts';
 import type { Fighter, OwnedFighter } from '../gen/types.ts';
 import {
@@ -9,6 +10,7 @@ import {
   MAX_SIGNUPS_PER_IP_PER_DAY,
   SIGNUP_BONUS,
   StoreError,
+  TRANSFER_TTL_MS,
   taipeiDateString,
 } from './store.ts';
 import type {
@@ -18,6 +20,7 @@ import type {
   MatchSettledResult,
   PlayerRecord,
   Store,
+  TransferRecord,
 } from './store.ts';
 
 export class FirestoreStore implements Store {
@@ -38,6 +41,14 @@ export class FirestoreStore implements Store {
 
   private fightersCol(playerId: string) {
     return this.playerRef(playerId).collection('fighters');
+  }
+
+  private rescanGrantsCol(playerId: string) {
+    return this.playerRef(playerId).collection('rescan_grants');
+  }
+
+  private transfersCol() {
+    return this.db.collection('transfers');
   }
 
   private matchesCol() {
@@ -165,18 +176,17 @@ export class FirestoreStore implements Store {
   }> {
     const dateStr = taipeiDateString(params.nowMs);
     const dailyKey = `daily:${params.playerId}:${dateStr}`;
-    const consumeKey = `scan:${params.playerId}:${params.qrHash}`;
     const playerRef = this.playerRef(params.playerId);
     const dailyRef = this.ledgerCol(params.playerId).doc(dailyKey);
-    const consumeRef = this.ledgerCol(params.playerId).doc(consumeKey);
+    const grantRef = this.rescanGrantsCol(params.playerId).doc(params.qrHash);
     const fighterRef = this.fightersCol(params.playerId).doc(params.fighterId);
 
-    // O(1) transaction: only 4 single-document reads (player, daily, consume, fighter)
+    // O(1) transaction: single-document reads only
     return this.db.runTransaction(async (tx) => {
-      const [playerSnap, dailySnap, consumeSnap, fighterSnap] = await Promise.all([
+      const [playerSnap, dailySnap, grantSnap, fighterSnap] = await Promise.all([
         tx.get(playerRef),
         tx.get(dailyRef),
-        tx.get(consumeRef),
+        tx.get(grantRef),
         tx.get(fighterRef),
       ]);
 
@@ -209,11 +219,23 @@ export class FirestoreStore implements Store {
         throw new StoreError('collection_full', 409);
       }
 
+      const grantData = grantSnap.exists
+        ? (grantSnap.data() as { freeRescan?: boolean; epoch?: number })
+        : {};
+      const freeRescan = Boolean(grantData.freeRescan);
+      const epoch = grantData.epoch ?? 0;
+
+      const isSampleQr = params.qrHash === SAMPLE_QR_HASH;
       let charged = false;
-      if (!consumeSnap.exists) {
+      if (!isSampleQr && !freeRescan) {
         if (balance < 1) {
           throw new StoreError('insufficient_scans', 402);
         }
+        const consumeKey =
+          epoch === 0
+            ? `scan:${params.playerId}:${params.qrHash}`
+            : `scan:${params.playerId}:${params.qrHash}:${epoch}`;
+        const consumeRef = this.ledgerCol(params.playerId).doc(consumeKey);
         tx.set(consumeRef, {
           id: consumeKey,
           playerId: params.playerId,
@@ -222,6 +244,7 @@ export class FirestoreStore implements Store {
           idempotencyKey: consumeKey,
           createdAt: params.nowMs,
         } satisfies LedgerEntry);
+        tx.set(grantRef, { freeRescan: true, epoch });
         balance -= 1;
         charged = true;
       }
@@ -261,12 +284,24 @@ export class FirestoreStore implements Store {
         tx.get(fighterRef),
       ]);
       if (!fighterSnap.exists) return false;
+      const fData = fighterSnap.data() as OwnedFighter & { activeTransferCodeHash?: string };
+      if (fData.activeTransferCodeHash) {
+        tx.delete(this.transfersCol().doc(fData.activeTransferCodeHash));
+      }
       const pData = playerSnap.exists ? (playerSnap.data() as Partial<PlayerRecord>) : {};
       const nextCount = Math.max(0, (pData.fighterCount ?? 1) - 1);
       tx.delete(fighterRef);
       tx.set(playerRef, { fighterCount: nextCount }, { merge: true });
       return true;
     });
+  }
+
+  async getFighter(playerId: string, fighterId: string): Promise<OwnedFighter | null> {
+    const snap = await this.fightersCol(playerId).doc(fighterId).get();
+    if (!snap.exists) return null;
+    const raw = snap.data() as OwnedFighter & { activeTransferCodeHash?: string };
+    const { activeTransferCodeHash: _ignore, ...clean } = raw;
+    return clean;
   }
 
   async createMatchRecord(params: {
@@ -276,6 +311,7 @@ export class FirestoreStore implements Store {
     mode: MatchMode;
     seed: number;
     cpuFighter: Fighter;
+    cpuLevel?: number;
     nowMs: number;
   }): Promise<MatchRecord> {
     const playerRef = this.playerRef(params.playerId);
@@ -305,6 +341,7 @@ export class FirestoreStore implements Store {
 
       const playerFighter = fighterSnap.data() as OwnedFighter;
       const level = params.mode === 'fair' ? 15 : playerFighter.level;
+      const cpuLevel = params.mode === 'fair' ? 15 : (params.cpuLevel ?? level);
       const expiresAt = params.nowMs + MATCH_TTL_MS;
       const record: MatchRecord = {
         matchId: params.matchId,
@@ -333,7 +370,7 @@ export class FirestoreStore implements Store {
               base: { ...params.cpuFighter.base },
               growthId: params.cpuFighter.growthId,
             },
-            level,
+            level: cpuLevel,
           },
         ],
         createdAt: params.nowMs,
@@ -421,6 +458,119 @@ export class FirestoreStore implements Store {
       tx.set(matchRef, { settledResult: settled }, { merge: true });
       tx.set(playerRef, { activeMatches: nextActive }, { merge: true });
       return settled;
+    });
+  }
+
+  async createTransferCode(params: {
+    playerId: string;
+    fighterId: string;
+    codeHash: string;
+    nowMs: number;
+  }): Promise<{ expiresAt: number }> {
+    const fighterRef = this.fightersCol(params.playerId).doc(params.fighterId);
+    const newTransferRef = this.transfersCol().doc(params.codeHash);
+
+    return this.db.runTransaction(async (tx) => {
+      const fighterSnap = await tx.get(fighterRef);
+      if (!fighterSnap.exists) {
+        throw new StoreError('fighter_not_found', 404);
+      }
+      const fData = fighterSnap.data() as OwnedFighter & { activeTransferCodeHash?: string };
+      if (fData.activeTransferCodeHash && fData.activeTransferCodeHash !== params.codeHash) {
+        tx.delete(this.transfersCol().doc(fData.activeTransferCodeHash));
+      }
+
+      const expiresAt = params.nowMs + TRANSFER_TTL_MS;
+      const rec: TransferRecord = {
+        codeHash: params.codeHash,
+        fromPlayerId: params.playerId,
+        fighterId: params.fighterId,
+        qrHash: fData.qrHash,
+        createdAt: params.nowMs,
+        expiresAt,
+        redeemedBy: null,
+      };
+      tx.set(newTransferRef, rec);
+      tx.set(fighterRef, { activeTransferCodeHash: params.codeHash }, { merge: true });
+      return { expiresAt };
+    });
+  }
+
+  async redeemTransferCode(params: {
+    toPlayerId: string;
+    codeHash: string;
+    nowMs: number;
+  }): Promise<{ fighter: OwnedFighter }> {
+    const transferRef = this.transfersCol().doc(params.codeHash);
+
+    return this.db.runTransaction(async (tx) => {
+      const transferSnap = await tx.get(transferRef);
+      if (!transferSnap.exists) {
+        throw new StoreError('transfer_not_found', 404);
+      }
+      const rec = transferSnap.data() as TransferRecord;
+      if (rec.redeemedBy !== null) {
+        throw new StoreError('transfer_already_redeemed', 409);
+      }
+      if (params.nowMs > rec.expiresAt) {
+        throw new StoreError('transfer_expired', 410);
+      }
+      if (rec.fromPlayerId === params.toPlayerId) {
+        throw new StoreError('cannot_redeem_own_transfer', 400);
+      }
+
+      const fromPlayerRef = this.playerRef(rec.fromPlayerId);
+      const toPlayerRef = this.playerRef(params.toPlayerId);
+      const fromFighterRef = this.fightersCol(rec.fromPlayerId).doc(rec.fighterId);
+      const toFighterRef = this.fightersCol(params.toPlayerId).doc(rec.fighterId);
+      const fromGrantRef = this.rescanGrantsCol(rec.fromPlayerId).doc(rec.qrHash);
+
+      const [fromPlayerSnap, toPlayerSnap, fromFighterSnap, toFighterSnap, fromGrantSnap] =
+        await Promise.all([
+          tx.get(fromPlayerRef),
+          tx.get(toPlayerRef),
+          tx.get(fromFighterRef),
+          tx.get(toFighterRef),
+          tx.get(fromGrantRef),
+        ]);
+
+      if (!fromFighterSnap.exists) {
+        throw new StoreError('fighter_not_found', 404);
+      }
+      if (toFighterSnap.exists) {
+        throw new StoreError('already_owned', 409);
+      }
+
+      const toData = toPlayerSnap.exists ? (toPlayerSnap.data() as Partial<PlayerRecord>) : {};
+      const toCount = toData.fighterCount ?? 0;
+      if (toCount >= MAX_COLLECTION_SIZE) {
+        throw new StoreError('collection_full', 409);
+      }
+
+      const fromData = fromPlayerSnap.exists ? (fromPlayerSnap.data() as Partial<PlayerRecord>) : {};
+      const fromCount = Math.max(0, (fromData.fighterCount ?? 1) - 1);
+
+      const grantData = fromGrantSnap.exists
+        ? (fromGrantSnap.data() as { epoch?: number })
+        : {};
+      const nextEpoch = (grantData.epoch ?? 0) + 1;
+
+      const rawSource = fromFighterSnap.data() as OwnedFighter & { activeTransferCodeHash?: string };
+      const { activeTransferCodeHash: _drop, ...cleanSource } = rawSource;
+      const moved: OwnedFighter = {
+        ...cleanSource,
+        playerId: params.toPlayerId,
+      };
+
+      tx.delete(fromFighterRef);
+      tx.set(fromPlayerRef, { fighterCount: fromCount }, { merge: true });
+      tx.set(fromGrantRef, { freeRescan: false, epoch: nextEpoch });
+
+      tx.set(toFighterRef, moved);
+      tx.set(toPlayerRef, { fighterCount: toCount + 1 }, { merge: true });
+      tx.set(transferRef, { redeemedBy: params.toPlayerId }, { merge: true });
+
+      return { fighter: moved };
     });
   }
 

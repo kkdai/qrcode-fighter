@@ -301,6 +301,98 @@ describe('M4 HTTP API & replay settlement', () => {
       expect([400, 404]).toContain(createRes.status);
     }
   });
+
+  it('supports challenge cards (QRFC1:) without leaking qrHash/playerId, rejects tampered cards 400, and settles challenge matches', async () => {
+    const srcA = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.9.0.1'));
+    const srcB = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.9.0.2'));
+
+    const scanA = await srcA.scan(qrHash('card-owner-a'));
+    const scanB = await srcB.scan(qrHash('card-challenger-b'));
+    expect(srcB.getBalance()).toBe(4);
+
+    // Export challenge card for A's fighter
+    const card = await srcA.createChallengeCard(scanA.fighter.id);
+    expect(card.startsWith('QRFC1:')).toBe(true);
+
+    // Payload must NOT contain qrHash or playerId
+    const payloadB64 = card.slice('QRFC1:'.length).split('.')[0]!;
+    const decodedPayload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Record<string, unknown>;
+    expect(decodedPayload.qrHash).toBeUndefined();
+    expect(decodedPayload.playerId).toBeUndefined();
+    expect(decodedPayload.characterId).toBe(scanA.fighter.characterId);
+    expect(decodedPayload.level).toBe(1);
+
+    // Verify valid card
+    const verified = await srcB.verifyChallengeCard(card);
+    expect(verified.fighter.characterId).toBe(scanA.fighter.characterId);
+    expect(verified.level).toBe(1);
+
+    // Tampered signature / malformed card -> 400 invalid_challenge_card
+    const tamperedSig = `${card.slice(0, -1)}${card.endsWith('A') ? 'B' : 'A'}`;
+    await expect(srcB.verifyChallengeCard(tamperedSig)).rejects.toMatchObject({
+      code: 'invalid_challenge_card',
+      status: 400,
+    });
+    await expect(srcB.startCpuMatch(scanB.fighter.id, 'free', tamperedSig)).rejects.toMatchObject({
+      code: 'invalid_challenge_card',
+      status: 400,
+    });
+    await expect(srcB.verifyChallengeCard('QRFC1:not-valid')).rejects.toMatchObject({
+      code: 'invalid_challenge_card',
+      status: 400,
+    });
+
+    // B challenges A's card -> does NOT charge scan, does NOT add A's fighter to B's collection, settles XP normally
+    const started = await srcB.startCpuMatch(scanB.fighter.id, 'free', card);
+    expect(started.fighters[1].fighter.characterId).toBe(scanA.fighter.characterId);
+    expect(started.fighters[1].fighter.base).toEqual(scanA.fighter.base);
+
+    let simState = createMatch({ fighters: started.fighters, seed: started.seed });
+    const inputs: Input[] = [];
+    while (simState.winner === null && inputs.length < MAX_TICKS) {
+      const myIn = 0;
+      inputs.push(myIn);
+      simState = step(simState, [myIn, cpuInput(simState, 1)]);
+    }
+    expect(simState.winner).not.toBeNull();
+    currentTime += Math.ceil((simState.tick / TICKS_PER_SECOND) * 1000) + 1000;
+
+    const settled = await srcB.submitCpuMatchResult(started.matchId, inputs);
+    expect(settled.gainedXp).toBeGreaterThan(0);
+
+    const bList = await srcB.list();
+    expect(bList).toHaveLength(1); // A's fighter was NOT added to B's collection
+    expect(srcB.getBalance()).toBe(4); // no scan charged
+  });
+
+  it('supports one-time transfer codes (QRFM1:) via HTTP & ServerFighterSource and rejects invalid format 400', async () => {
+    const srcA = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.10.0.1'));
+    const srcB = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.10.0.2'));
+
+    const scanA = await srcA.scan(qrHash('transfer-http-fighter'));
+    const { code, expiresAt } = await srcA.createTransferCode(scanA.fighter.id);
+    expect(code.startsWith('QRFM1:')).toBe(true);
+    expect(code.length).toBe('QRFM1:'.length + 64);
+    expect(expiresAt).toBeGreaterThan(currentTime);
+
+    // Invalid format -> 400
+    await expect(srcB.redeemTransferCode('QRFM1:short')).rejects.toMatchObject({
+      code: 'invalid_transfer_code',
+      status: 400,
+    });
+
+    // B redeems -> fighter moves from A to B
+    const received = await srcB.redeemTransferCode(code);
+    expect(received.id).toBe(scanA.fighter.id);
+    expect(await srcA.list()).toHaveLength(0);
+    expect(await srcB.list()).toHaveLength(1);
+
+    // Second redemption -> 409
+    await expect(srcB.redeemTransferCode(code)).rejects.toMatchObject({
+      code: 'transfer_already_redeemed',
+      status: 409,
+    });
+  });
 });
 
 function rawTcpSend(port: number, payload: string, abortAfterMs?: number): Promise<string> {

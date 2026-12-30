@@ -638,8 +638,8 @@ describe('M2 combat edge-case rules (from COMBAT.md)', () => {
     state = step(state, [INPUT_DEFEND | INPUT_DOWN | INPUT_ATTACK, 0]);
     for (let i = 0; i < 50; i += 1) {
       state = step(state, [0, 0]);
-      // Never passes through opponent at 40000
-      expect(state.fighters[0].x).toBeLessThanOrEqual(40000 - 3000);
+      // Never passes through opponent (stays >= 3000 in front of opponent's live position)
+      expect(state.fighters[0].x).toBeLessThanOrEqual(state.fighters[1].x - 3000);
     }
     expect(state.fighters[1].hp).toBe(1000 - 40 * 2);
   });

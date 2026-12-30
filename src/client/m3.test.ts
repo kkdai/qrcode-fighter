@@ -1,13 +1,20 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import { describe, expect, it } from 'vitest';
-import { generateFighter, qrHash } from '../gen/generate.ts';
+import { generateFighter, qrHash, SAMPLE_QR_HASH, SAMPLE_QR_TEXT } from '../gen/generate.ts';
 import { applyXp, statsAtLevel, xpToNext, XP_DRAW, XP_LOSS, XP_WIN } from '../gen/growth.ts';
+import { INPUT_DOWN, INPUT_LEFT, INPUT_RIGHT, INPUT_UP, createMatch, step } from '../sim/index.ts';
+import { decodePng } from '../../tools/spritegen/png.ts';
 import {
   DEV_GEN_SECRET,
   LocalFighterSource,
   generateRandomCpuFighter,
 } from './fighterSource.ts';
 import type { StorageLike } from './fighterSource.ts';
+import { classifyQrPayload } from './qrRender.ts';
+import { createHitFxState, recordHitFx } from './render.ts';
 import {
   CameraQrScanner,
   decodeQrBytesFromImageData,
@@ -15,6 +22,7 @@ import {
   hashQrPayload,
 } from './scanner.ts';
 import { ServerFighterSource } from './serverFighterSource.ts';
+import { computeJoystickBits } from './touch.ts';
 
 class MemoryStorage implements StorageLike {
   readonly map = new Map<string, string>();
@@ -314,5 +322,79 @@ describe('QR image decode -> Fighter end-to-end', () => {
     // Should not throw when storage fails during credential read/write
     await expect(srv.remove('nonexistent')).resolves.toBeUndefined();
     expect(serverErrors.length).toBeGreaterThan(0);
+  });
+
+  it('decodes public/sample-qr.png to SAMPLE_QR_TEXT and SAMPLE_QR_HASH', () => {
+    const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+    const pngBuf = readFileSync(resolve(rootDir, 'public/sample-qr.png'));
+    const { width, height, rgba } = decodePng(pngBuf);
+    const bytes = decodeQrBytesFromImageData(new Uint8ClampedArray(rgba), width, height);
+    expect(bytes).not.toBeNull();
+    expect(new TextDecoder().decode(bytes!)).toBe(SAMPLE_QR_TEXT);
+    expect(hashQrPayload(bytes!)).toBe(SAMPLE_QR_HASH);
+  });
+
+  it('computes 8-way virtual joystick directions, deadzone, and push-to-edge run', () => {
+    expect(computeJoystickBits(5, 5, 50)).toEqual({ bits: 0, runDir: 0 }); // inside deadzone
+    expect(computeJoystickBits(25, 0, 50)).toEqual({ bits: INPUT_RIGHT, runDir: 0 });
+    expect(computeJoystickBits(45, 0, 50)).toEqual({ bits: INPUT_RIGHT, runDir: 1 });
+    expect(computeJoystickBits(-45, 0, 50)).toEqual({ bits: INPUT_LEFT, runDir: -1 });
+    expect(computeJoystickBits(0, -30, 50)).toEqual({ bits: INPUT_UP, runDir: 0 });
+    expect(computeJoystickBits(25, 25, 50)).toEqual({ bits: INPUT_RIGHT | INPUT_DOWN, runDir: 0 });
+  });
+
+  it('records visual hit FX (flash, sparks, damage numbers, hitstop) and respects screenShake toggle', () => {
+    const f = generateFighter(SAMPLE_QR_HASH, DEV_GEN_SECRET);
+    const prev = createMatch({
+      fighters: [
+        { fighter: f, level: 1 },
+        { fighter: f, level: 1 },
+      ],
+      seed: 1,
+    });
+    const next = {
+      ...step(prev, [0, 0]),
+      fighters: [
+        prev.fighters[0],
+        { ...prev.fighters[1], hp: prev.fighters[1].hp - 40, action: 'hurt' as const },
+      ] as typeof prev.fighters,
+    };
+
+    const fxOn = createHitFxState();
+    recordHitFx(fxOn, prev, next, { screenShake: true, haptics: false });
+    expect(fxOn.hitstopFrames).toBe(4);
+    expect(fxOn.flashTicks[1]).toBeGreaterThan(0);
+    expect(fxOn.damageNumbers).toHaveLength(1);
+    expect(fxOn.damageNumbers[0]!.value).toBe(40);
+    expect(fxOn.sparks.length).toBeGreaterThan(0);
+    expect(fxOn.shakeTicks).toBeGreaterThan(0);
+
+    const fxOff = createHitFxState();
+    recordHitFx(fxOff, prev, next, { screenShake: false, haptics: false });
+    expect(fxOff.shakeTicks).toBe(0);
+  });
+
+  it('routes QR payloads by prefix (QRFC1: challenge, QRFM1: transfer, others scan)', () => {
+    expect(classifyQrPayload('QRFC1:abc.def')).toEqual({
+      kind: 'challenge',
+      text: 'QRFC1:abc.def',
+    });
+    expect(classifyQrPayload('  QRFM1:0123456789abcdef  ')).toEqual({
+      kind: 'transfer',
+      text: 'QRFM1:0123456789abcdef',
+    });
+    // Uint8Array decoded from QR image also routes by prefix
+    const bytesCard = new TextEncoder().encode('QRFC1:payload.sig');
+    expect(classifyQrPayload(bytesCard)).toEqual({
+      kind: 'challenge',
+      text: 'QRFC1:payload.sig',
+    });
+    // Regular QR and non-UTF-8 Big5 bytes remain 'scan' with original raw preserved
+    const big5 = new Uint8Array([0xa4, 0xa4, 0xa4, 0xe5]);
+    expect(classifyQrPayload(big5)).toEqual({ kind: 'scan', raw: big5 });
+    expect(classifyQrPayload('https://example.com')).toEqual({
+      kind: 'scan',
+      raw: 'https://example.com',
+    });
   });
 });

@@ -1,6 +1,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import QRCode from 'qrcode';
+import { SAMPLE_QR_TEXT } from '../../src/gen/generate.ts';
 import { CHARACTERS } from '../../src/gen/registry.ts';
 import type { CharacterId, MoveSlot } from '../../src/gen/types.ts';
 import { KEY_COLORS, PixelCanvas } from './draw.ts';
@@ -1115,17 +1117,45 @@ function generateEffectsSheet(outDir: string): void {
   );
 }
 
+function generateSampleQrPng(publicDir: string): void {
+  const qr = QRCode.create(SAMPLE_QR_TEXT, { errorCorrectionLevel: 'M' });
+  const modules = qr.modules.size;
+  const scale = 6;
+  const margin = 4;
+  const dim = (modules + margin * 2) * scale;
+  const rgba = new Uint8Array(dim * dim * 4);
+
+  for (let y = 0; y < dim; y += 1) {
+    for (let x = 0; x < dim; x += 1) {
+      const mx = Math.floor(x / scale) - margin;
+      const my = Math.floor(y / scale) - margin;
+      const dark =
+        mx >= 0 && mx < modules && my >= 0 && my < modules && qr.modules.get(my, mx) === 1;
+      const c = dark ? 18 : 255;
+      const idx = (y * dim + x) * 4;
+      rgba[idx] = c;
+      rgba[idx + 1] = c;
+      rgba[idx + 2] = c;
+      rgba[idx + 3] = 255;
+    }
+  }
+
+  writeFileSync(resolve(publicDir, 'sample-qr.png'), encodePng(dim, dim, rgba));
+}
+
 function main(): void {
   const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-  const outDir = resolve(rootDir, 'public/sprites');
+  const publicDir = resolve(rootDir, 'public');
+  const outDir = resolve(publicDir, 'sprites');
   mkdirSync(outDir, { recursive: true });
 
   for (const charId of [0, 1, 2, 3, 4, 5] as CharacterId[]) {
     generateCharacterSheet(charId, outDir);
   }
   generateEffectsSheet(outDir);
+  generateSampleQrPng(publicDir);
 
-  process.stdout.write(`Generated 6 character sprite sheets (108 action sets) + 12 effects in ${outDir}\n`);
+  process.stdout.write(`Generated 6 character sprite sheets (108 action sets) + 12 effects + sample-qr.png\n`);
 }
 
 main();

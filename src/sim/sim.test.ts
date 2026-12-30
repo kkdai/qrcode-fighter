@@ -101,7 +101,7 @@ describe('replay determinism and golden hash', () => {
     const h1 = hashState(m1);
     const h2 = hashState(m2);
     expect(h1).toBe(h2);
-    expect(h1).toBe('c9da5c10395317ceac4e9e0a81b5f46b');
+    expect(h1).toBe('e234543bd92fa2af31ce7c556c246a2c');
 
     // Verify JSON serializability
     expect(JSON.parse(JSON.stringify(m1))).toEqual(m1);
@@ -198,6 +198,7 @@ describe('mirror symmetry (A/B swap with mirrored inputs)', () => {
       ...fA,
       x: STAGE_MAX_X - fA.x,
       vx: fA.vx === 0 ? 0 : -fA.vx,
+      pushbackVel: fA.pushbackVel === 0 ? 0 : -fA.pushbackVel,
       facing: -fA.facing,
       prevInput: mirrorInput(fA.prevInput),
       lastTapDir: fA.lastTapDir === 0 ? 0 : -fA.lastTapDir,
@@ -522,6 +523,77 @@ describe('damage, defense, knockdown, airAttack, and timeout rules', () => {
     // Once both have landed, step() must return the exact same state object
     const frozen = step(state, [INPUT_RIGHT | INPUT_ATTACK, INPUT_LEFT | INPUT_JUMP]);
     expect(frozen).toBe(state);
+  });
+
+  it('slides defender back 900 on hit, 500 on guard (clamped at wall), and lands full 3-hit jab combo from distance 6000', () => {
+    const base = createMatch({
+      fighters: [
+        { fighter: FIGHTER_A, level: 1 },
+        { fighter: FIGHTER_A, level: 1 },
+      ],
+      seed: 1,
+    });
+
+    // 1) Unblocked jab1 pushback: 900 units over 6 ticks (not teleported on hit tick)
+    let sHit: MatchState = {
+      ...base,
+      fighters: [
+        { ...base.fighters[0], x: 35000, facing: 1 },
+        { ...base.fighters[1], x: 40000, facing: -1 },
+      ],
+    };
+    sHit = step(sHit, [INPUT_ATTACK, 0]);
+    for (let i = 0; i < 4; i += 1) sHit = step(sHit, [0, 0]); // tick 4 active hit
+    expect(sHit.fighters[1].hp).toBe(960);
+    expect(sHit.fighters[1].x).toBe(40000); // did NOT teleport instantaneously on hit tick
+    for (let i = 0; i < 6; i += 1) sHit = step(sHit, [0, 0]);
+    expect(sHit.fighters[1].x).toBe(40900); // slid back 900 units total
+
+    // 2) Guarded jab1 pushback: 500 units over 5 ticks, clamped at stage wall
+    let sGuard: MatchState = {
+      ...base,
+      fighters: [
+        { ...base.fighters[0], x: 75000, facing: 1 },
+        { ...base.fighters[1], x: 79800, facing: -1 },
+      ],
+    };
+    sGuard = step(sGuard, [INPUT_ATTACK, INPUT_DEFEND]);
+    for (let i = 0; i < 4; i += 1) sGuard = step(sGuard, [0, INPUT_DEFEND]);
+    expect(sGuard.fighters[1].action).toBe('defend');
+    for (let i = 0; i < 5; i += 1) sGuard = step(sGuard, [0, INPUT_DEFEND]);
+    expect(sGuard.fighters[1].x).toBe(STAGE_MAX_X); // clamped cleanly at 80000
+
+    // Guard pushback in open space = exact 500
+    let sGuardOpen: MatchState = {
+      ...base,
+      fighters: [
+        { ...base.fighters[0], x: 35000, facing: 1 },
+        { ...base.fighters[1], x: 40000, facing: -1 },
+      ],
+    };
+    sGuardOpen = step(sGuardOpen, [INPUT_ATTACK, INPUT_DEFEND]);
+    for (let i = 0; i < 4; i += 1) sGuardOpen = step(sGuardOpen, [0, INPUT_DEFEND]);
+    for (let i = 0; i < 5; i += 1) sGuardOpen = step(sGuardOpen, [0, INPUT_DEFEND]);
+    expect(sGuardOpen.fighters[1].x).toBe(40500);
+
+    // 3) Full jab1 -> jab2 -> jab3 combo starting at distance 6000 must connect ALL 3 hits
+    let sCombo: MatchState = {
+      ...base,
+      fighters: [
+        { ...base.fighters[0], x: 35000, facing: 1 },
+        { ...base.fighters[1], x: 41000, facing: -1 },
+      ],
+    };
+    sCombo = step(sCombo, [INPUT_ATTACK, 0]); // jab1
+    for (let i = 0; i < 7; i += 1) sCombo = step(sCombo, [0, 0]);
+    sCombo = step(sCombo, [INPUT_ATTACK, 0]); // jab2 (steps forward 900)
+    for (let i = 0; i < 7; i += 1) sCombo = step(sCombo, [0, 0]);
+    sCombo = step(sCombo, [INPUT_ATTACK, 0]); // jab3 (steps forward 900)
+    for (let i = 0; i < 12; i += 1) sCombo = step(sCombo, [0, 0]);
+
+    // jab1(40) + jab2(40) + jab3(70) = 150 total damage & knocked down
+    expect(sCombo.fighters[1].hp).toBe(1000 - 40 - 40 - 70);
+    expect(sCombo.fighters[1].action).toBe('fall');
   });
 
   it('parses defend+direction+attack special command hook for M2', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { generateFighter, qrHash } from '../gen/generate.ts';
-import { StoreError } from './store.ts';
+import { generateFighter, qrHash, SAMPLE_QR_HASH } from '../gen/generate.ts';
+import { StoreError, TRANSFER_TTL_MS } from './store.ts';
 import type { Store } from './store.ts';
 
 const TEST_SECRET = 'store-contract-secret';
@@ -86,6 +86,29 @@ export function defineStoreContractTests(
       expect(me.balance).toBe(0);
       expect(me.balance).toBe(await store.getLedgerSum(playerId));
       expect(me.fighters).toHaveLength(5);
+
+      // Sample QR must be free even when balance is 0, while another random QR still fails 402
+      const sampleRes = await store.scanQr({
+        playerId,
+        qrHash: SAMPLE_QR_HASH,
+        fighterId: `f_${SAMPLE_QR_HASH.slice(0, 16)}`,
+        generatedFighter: generateFighter(SAMPLE_QR_HASH, TEST_SECRET),
+        nowMs: now,
+      });
+      expect(sampleRes.charged).toBe(false);
+      expect(sampleRes.balance).toBe(0);
+      expect(await store.getLedgerSum(playerId)).toBe(0);
+
+      const nonSampleHash = qrHash(`non-sample-at-zero-${playerId}`);
+      await expect(
+        store.scanQr({
+          playerId,
+          qrHash: nonSampleHash,
+          fighterId: `f_${nonSampleHash.slice(0, 16)}`,
+          generatedFighter: generateFighter(nonSampleHash, TEST_SECRET),
+          nowMs: now,
+        }),
+      ).rejects.toMatchObject({ code: 'insufficient_scans', status: 402 });
     }, 15000);
 
     it('grants daily UTC+8 top-up to 3 when balance < 3, keeps balanceCache equal to ledger sum, and does not recharge deleted QR rescan', async () => {
@@ -227,5 +250,170 @@ export function defineStoreContractTests(
       expect(await store.getMatchRecord(firstPid, mIds[2]!)).not.toBeNull();
       expect(await store.getMatchRecord(firstPid, mIds[3]!)).not.toBeNull();
     });
+
+    it('transfers fighter atomically with XP, enforces one-time/concurrent/self/duplicate/expiry rules, and prevents free duplication on rescan', async () => {
+      const store = await createStore();
+      const now = Date.UTC(2026, 6, 1, 4, 0, 0);
+      const rand = Math.random().toString(16).slice(2, 10);
+      const p1 = `p_tr1_${rand}`;
+      const p2 = `p_tr2_${rand}`;
+      const p3 = `p_tr3_${rand}`;
+      for (const pid of [p1, p2, p3]) {
+        await store.createPlayer({
+          playerId: pid,
+          tokenHash: `th_${pid}`,
+          ipHash: `ip_${pid}`,
+          nowMs: now,
+        });
+      }
+
+      // P1 scans a fighter and wins 1 match so it is Lv.2 with XP
+      const hash = qrHash(`transfer-hero-${rand}`);
+      const fid = `f_${hash.slice(0, 16)}`;
+      const generated = generateFighter(hash, TEST_SECRET);
+      await store.scanQr({
+        playerId: p1,
+        qrHash: hash,
+        fighterId: fid,
+        generatedFighter: generated,
+        nowMs: now,
+      });
+      const matchId = `m_tr_${rand}`;
+      await store.createMatchRecord({
+        matchId,
+        playerId: p1,
+        fighterId: fid,
+        mode: 'free',
+        seed: 11,
+        cpuFighter: generated,
+        nowMs: now,
+      });
+      await store.settleMatchRecord({
+        playerId: p1,
+        matchId,
+        outcome: 'win',
+        nowMs: now + 1000,
+      });
+      const p1Before = await store.getFighter(p1, fid);
+      expect(p1Before?.level).toBe(2);
+
+      // P3 also scans the same QR so P3 already owns it
+      await store.scanQr({
+        playerId: p3,
+        qrHash: hash,
+        fighterId: fid,
+        generatedFighter: generated,
+        nowMs: now,
+      });
+
+      // Re-issuing a transfer code invalidates the previous code
+      const oldCodeHash = qrHash(`old-code-${rand}`);
+      const activeCodeHash = qrHash(`active-code-${rand}`);
+      await store.createTransferCode({
+        playerId: p1,
+        fighterId: fid,
+        codeHash: oldCodeHash,
+        nowMs: now,
+      });
+      await store.createTransferCode({
+        playerId: p1,
+        fighterId: fid,
+        codeHash: activeCodeHash,
+        nowMs: now + 100,
+      });
+      await expect(
+        store.redeemTransferCode({ toPlayerId: p2, codeHash: oldCodeHash, nowMs: now + 200 }),
+      ).rejects.toMatchObject({ code: 'transfer_not_found', status: 404 });
+
+      // Expired check (> 24h) fails with 410, without consuming the code at valid time
+      await expect(
+        store.redeemTransferCode({
+          toPlayerId: p2,
+          codeHash: activeCodeHash,
+          nowMs: now + 100 + TRANSFER_TTL_MS + 1,
+        }),
+      ).rejects.toMatchObject({ code: 'transfer_expired', status: 410 });
+
+      // Self-redeem fails 400 and does NOT invalidate the code
+      await expect(
+        store.redeemTransferCode({ toPlayerId: p1, codeHash: activeCodeHash, nowMs: now + 300 }),
+      ).rejects.toMatchObject({ code: 'cannot_redeem_own_transfer', status: 400 });
+
+      // Target already owns same qrHash fails 409 and does NOT invalidate the code
+      await expect(
+        store.redeemTransferCode({ toPlayerId: p3, codeHash: activeCodeHash, nowMs: now + 400 }),
+      ).rejects.toMatchObject({ code: 'already_owned', status: 409 });
+
+      // 10 concurrent redemptions by valid target players -> exact 1 succeeds, 9 fail 409
+      const targets = [p2];
+      for (let i = 0; i < 9; i += 1) {
+        const tp = `p_trc_${i}_${rand}`;
+        await store.createPlayer({
+          playerId: tp,
+          tokenHash: `th_${tp}`,
+          ipHash: `ip_${tp}`,
+          nowMs: now,
+        });
+        targets.push(tp);
+      }
+
+      const concurrent = await Promise.allSettled(
+        targets.map((toPlayerId) =>
+          store.redeemTransferCode({
+            toPlayerId,
+            codeHash: activeCodeHash,
+            nowMs: now + 500,
+          }),
+        ),
+      );
+      const winners = concurrent.filter((r) => r.status === 'fulfilled');
+      const losers = concurrent.filter((r) => r.status === 'rejected');
+      expect(winners).toHaveLength(1);
+      expect(losers).toHaveLength(9);
+      for (const l of losers) {
+        expect(l.reason).toBeInstanceOf(StoreError);
+        expect((l.reason as StoreError).status).toBe(409);
+      }
+
+      const winnerIdx = concurrent.findIndex((r) => r.status === 'fulfilled');
+      const receiverId = targets[winnerIdx]!;
+
+      // P1 lost the fighter; receiver gained the fighter at Lv.2 with no scan charge
+      const p1Me = await store.getMe(p1, now + 600);
+      const rxMe = await store.getMe(receiverId, now + 600);
+      expect(p1Me.fighters).toHaveLength(0);
+      expect(rxMe.fighters).toHaveLength(1);
+      expect(rxMe.fighters[0]!.level).toBe(2);
+      expect(rxMe.fighters[0]!.xp).toBe(p1Before!.xp);
+      expect(rxMe.balance).toBe(5); // no scan charged
+      expect(p1Me.balance).toBe(await store.getLedgerSum(p1));
+      expect(rxMe.balance).toBe(await store.getLedgerSum(receiverId));
+
+      // Anti-duplication: P1 rescanning the original QR MUST be charged -1
+      const p1BalBefore = p1Me.balance;
+      const p1Rescan = await store.scanQr({
+        playerId: p1,
+        qrHash: hash,
+        fighterId: fid,
+        generatedFighter: generated,
+        nowMs: now + 700,
+      });
+      expect(p1Rescan.charged).toBe(true);
+      expect(p1Rescan.balance).toBe(p1BalBefore - 1);
+      expect(p1Rescan.balance).toBe(await store.getLedgerSum(p1));
+
+      // Receiver deleting the transferred fighter and rescanning same QR MUST be charged -1
+      expect(await store.deleteFighter(receiverId, fid)).toBe(true);
+      const rxRescan = await store.scanQr({
+        playerId: receiverId,
+        qrHash: hash,
+        fighterId: fid,
+        generatedFighter: generated,
+        nowMs: now + 800,
+      });
+      expect(rxRescan.charged).toBe(true);
+      expect(rxRescan.balance).toBe(4);
+      expect(rxRescan.balance).toBe(await store.getLedgerSum(receiverId));
+    }, 20000);
   });
 }

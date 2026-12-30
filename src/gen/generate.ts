@@ -50,10 +50,14 @@ function balanceStats(hp: number, atk: number, def: number): Stats {
   return { hp, atk, def };
 }
 
+export const SAMPLE_QR_TEXT = 'qrcode-fighter:sample:v1';
+
 export function qrHash(input: string | Uint8Array): string {
   const bytes = typeof input === 'string' ? utf8ToBytes(input) : input;
   return bytesToHex(sha256(bytes));
 }
+
+export const SAMPLE_QR_HASH = qrHash(SAMPLE_QR_TEXT);
 
 export function generateFighter(hash: string, secret: string): Fighter {
   if (typeof hash !== 'string' || !QR_HASH_PATTERN.test(hash)) {

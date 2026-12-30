@@ -57,7 +57,22 @@ export type StoreErrorCode =
   | 'fighter_not_found'
   | 'too_many_active_matches'
   | 'match_not_found'
-  | 'match_expired';
+  | 'match_expired'
+  | 'transfer_not_found'
+  | 'transfer_already_redeemed'
+  | 'transfer_expired'
+  | 'cannot_redeem_own_transfer'
+  | 'already_owned';
+
+export type TransferRecord = {
+  codeHash: string;
+  fromPlayerId: string;
+  fighterId: string;
+  qrHash: string;
+  createdAt: number;
+  expiresAt: number;
+  redeemedBy: string | null;
+};
 
 export class StoreError extends Error {
   readonly code: StoreErrorCode;
@@ -76,6 +91,7 @@ export const MAX_COLLECTION_SIZE = 100;
 export const MAX_SIGNUPS_PER_IP_PER_DAY = 5;
 export const MAX_ACTIVE_MATCHES_PER_PLAYER = 3;
 export const MATCH_TTL_MS = 10 * 60 * 1000;
+export const TRANSFER_TTL_MS = 24 * 60 * 60 * 1000;
 
 export function taipeiDateString(nowMs: number): string {
   // UTC+8 date string YYYY-MM-DD
@@ -116,6 +132,8 @@ export interface Store {
 
   deleteFighter(playerId: string, fighterId: string): Promise<boolean>;
 
+  getFighter(playerId: string, fighterId: string): Promise<OwnedFighter | null>;
+
   createMatchRecord(params: {
     matchId: string;
     playerId: string;
@@ -123,6 +141,7 @@ export interface Store {
     mode: MatchMode;
     seed: number;
     cpuFighter: Fighter;
+    cpuLevel?: number;
     nowMs: number;
   }): Promise<MatchRecord>;
 
@@ -134,6 +153,19 @@ export interface Store {
     outcome: 'win' | 'loss' | 'draw';
     nowMs: number;
   }): Promise<MatchSettledResult>;
+
+  createTransferCode(params: {
+    playerId: string;
+    fighterId: string;
+    codeHash: string;
+    nowMs: number;
+  }): Promise<{ expiresAt: number }>;
+
+  redeemTransferCode(params: {
+    toPlayerId: string;
+    codeHash: string;
+    nowMs: number;
+  }): Promise<{ fighter: OwnedFighter }>;
 
   getLedgerSum(playerId: string): Promise<number>;
 }

@@ -89,15 +89,23 @@
       }
       .empty-guide {
         text-align: center;
-        padding: 36px 16px;
+        padding: 24px 16px;
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 12px;
       }
+      .sample-qr-img {
+        width: 140px;
+        height: 140px;
+        border-radius: 8px;
+        border: 2px solid #334155;
+        background: #ffffff;
+        image-rendering: pixelated;
+      }
       .collection-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
         gap: 10px;
       }
       .fighter-card {
@@ -132,6 +140,35 @@
         height: 100%;
         background: #38bdf8;
       }
+      .qr-export-panel {
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid #2b354b;
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+      }
+      .qr-export-panel canvas {
+        background: #ffffff;
+        border-radius: 8px;
+        border: 2px solid #475569;
+        image-rendering: pixelated;
+        max-width: 100%;
+        height: auto;
+      }
+      .qr-export-warning {
+        display: none;
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 6px;
+        background: rgba(153, 27, 27, 0.35);
+        border: 1px solid #ef4444;
+        color: #fecaca;
+        font-size: 13px;
+        font-weight: 600;
+        text-align: center;
+      }
       .detail-layout {
         display: flex;
         flex-wrap: wrap;
@@ -140,7 +177,7 @@
       }
       .detail-info {
         flex: 1;
-        min-width: 240px;
+        min-width: 220px;
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -187,7 +224,8 @@
         gap: 10px;
         align-items: center;
       }
-      /* Arena & Mobile Touch Controls */
+
+      /* Arena & Virtual Controls */
       .arena-wrap {
         width: 100%;
         display: flex;
@@ -195,12 +233,14 @@
         align-items: center;
         gap: 8px;
       }
-      .arena-stage {
-        width: 100%;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 8px;
+      .portrait-hint {
+        display: none;
+        font-size: 12px;
+        color: #fde047;
+        background: rgba(30, 41, 59, 0.85);
+        border: 1px solid #475569;
+        border-radius: 6px;
+        padding: 3px 10px;
       }
       canvas#arena {
         width: 100%;
@@ -217,44 +257,112 @@
         max-width: 800px;
         display: flex;
         justify-content: space-between;
-        align-items: center;
+        align-items: flex-end;
         gap: 8px;
         user-select: none;
         -webkit-user-select: none;
+        -webkit-touch-callout: none;
         touch-action: none;
       }
-      .dpad {
-        display: grid;
-        grid-template-columns: repeat(3, 46px);
-        grid-template-rows: repeat(3, 42px);
-        gap: 3px;
-        flex-shrink: 0;
-      }
-      .action-pad {
-        display: flex;
-        gap: 6px;
-        flex-shrink: 0;
-      }
-      .touch-btn {
-        background: rgba(30, 41, 59, 0.9);
-        border: 2px solid #475569;
-        color: #f8fafc;
-        border-radius: 10px;
-        font-weight: 700;
-        font-size: 14px;
+      .joystick-base {
+        width: 112px;
+        height: 112px;
+        border-radius: 50%;
+        background: rgba(15, 23, 42, 0.52);
+        border: 2px solid rgba(148, 163, 184, 0.6);
+        position: relative;
         display: flex;
         align-items: center;
         justify-content: center;
-        min-width: 40px;
-        min-height: 40px;
+        flex-shrink: 0;
         touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
       }
-      .action-pad .touch-btn {
-        width: 56px;
-        height: 54px;
+      .joystick-base.pressed {
+        border-color: #60a5fa;
+      }
+      .joystick-knob {
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        background: rgba(96, 165, 250, 0.72);
+        border: 2px solid #e2e8f0;
+        pointer-events: none;
+      }
+      .right-pad {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .special-row {
+        display: flex;
+        gap: 5px;
+      }
+      .special-btn {
+        background: rgba(30, 41, 59, 0.58);
+        border: 1.5px solid rgba(250, 204, 21, 0.75);
+        color: #fef08a;
+        border-radius: 8px;
+        padding: 4px 6px;
+        min-width: 56px;
+        min-height: 36px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+        line-height: 1.15;
+        font-weight: 700;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .special-btn .sp-cd {
+        font-size: 10px;
+        color: #cbd5e1;
+      }
+      .special-btn.on-cd {
+        opacity: 0.48;
+        border-color: #64748b;
+      }
+      .special-btn.pressed {
+        background: rgba(234, 179, 8, 0.75);
+        color: #0f172a;
+      }
+      .main-action-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .touch-btn {
+        background: rgba(30, 41, 59, 0.58);
+        border: 2px solid rgba(148, 163, 184, 0.75);
+        color: #f8fafc;
+        border-radius: 50%;
+        font-weight: 800;
+        font-size: 15px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 52px;
+        height: 52px;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+      }
+      .touch-btn.btn-attack {
+        width: 74px;
+        height: 74px;
+        font-size: 20px;
+        background: rgba(220, 38, 38, 0.62);
+        border-color: #fca5a5;
       }
       .touch-btn.pressed {
-        background: #2563eb;
+        background: rgba(37, 99, 235, 0.85);
         border-color: #93c5fd;
       }
       .settlement-panel {
@@ -277,32 +385,17 @@
         position: fixed;
         top: 6px;
         left: 6px;
-        z-index: 20;
+        z-index: 25;
         padding: 4px 8px;
         font-size: 12px;
         opacity: 0.85;
       }
-      /* Narrow mobile portrait (320x568, 360x640, <=440px): fit all controls without any scrolling */
-      @media (max-width: 440px) {
+
+      /* Mobile Portrait (320x568, 360x640, <=440px) */
+      @media (orientation: portrait) and (max-width: 440px) {
         main.container { padding: 8px; gap: 8px; }
         .card { padding: 10px; }
-        .dpad {
-          grid-template-columns: repeat(3, 40px);
-          grid-template-rows: repeat(3, 38px);
-          gap: 2px;
-        }
-        .touch-btn {
-          min-width: 38px;
-          min-height: 36px;
-          font-size: 13px;
-        }
-        .action-pad {
-          gap: 4px;
-        }
-        .action-pad .touch-btn {
-          width: 46px;
-          height: 48px;
-        }
+        body.in-battle .portrait-hint { display: inline-block; }
         body.in-battle header.topbar,
         body.in-battle #account-notice,
         body.in-battle #battle-setup-card,
@@ -311,35 +404,45 @@
         }
         body.in-battle .battle-exit-btn {
           display: inline-block;
+          left: 50%;
+          top: 56px;
+          transform: translateX(-50%);
         }
         body.in-battle main.container {
           min-height: 100dvh;
           max-height: 100vh;
           overflow: hidden;
           justify-content: center;
-          padding: 36px 8px 8px;
+          padding: 34px 6px 6px;
         }
-        body.in-battle .arena-wrap {
-          gap: 10px;
-        }
+        .joystick-base { width: 96px; height: 96px; }
+        .joystick-knob { width: 40px; height: 40px; }
+        .special-btn { min-width: 50px; padding: 3px 4px; font-size: 10px; }
+        .touch-btn { width: 46px; height: 46px; font-size: 14px; }
+        .touch-btn.btn-attack { width: 72px; height: 72px; font-size: 19px; }
       }
-      /* Mobile landscape (e.g. 844x390, 667x375): single-viewport battle with zero scrolling */
+
+      /* Mobile Landscape (e.g. 667x375, 844x390, 932x430): fullscreen canvas + overlaid semi-transparent controls */
       @media (orientation: landscape) and (max-height: 460px) {
         body.in-battle header.topbar,
         body.in-battle #account-notice,
         body.in-battle #battle-setup-card,
-        body.in-battle .controls-hint {
+        body.in-battle .controls-hint,
+        body.in-battle .portrait-hint {
           display: none !important;
         }
         body.in-battle .battle-exit-btn {
           display: inline-block;
+          left: 50%;
+          top: 56px;
+          transform: translateX(-50%);
         }
         body.in-battle main.container {
           max-width: 100vw;
           width: 100vw;
           height: 100dvh;
           max-height: 100vh;
-          padding: 4px 8px;
+          padding: 0;
           margin: 0;
           overflow: hidden;
           justify-content: center;
@@ -350,40 +453,46 @@
         }
         body.in-battle .arena-wrap {
           position: relative;
-          height: 100%;
+          width: 100vw;
+          height: 100dvh;
           justify-content: center;
           gap: 0;
         }
         body.in-battle canvas#arena {
           width: auto;
-          height: calc(100dvh - 10px);
-          max-height: calc(100vh - 10px);
-          max-width: calc(100vw - 268px);
+          height: 100dvh;
+          max-height: 100vh;
+          max-width: 100vw;
+          border: none;
+          border-radius: 0;
         }
         body.in-battle .touch-controls {
           position: fixed;
-          inset: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          top: 108px; /* Keep clear of top HP bars & timer */
           max-width: 100vw;
-          padding: 6px 8px;
+          padding: 6px 12px 10px;
           align-items: flex-end;
           pointer-events: none;
+          z-index: 20;
         }
-        body.in-battle .dpad,
-        body.in-battle .action-pad {
+        body.in-battle .joystick-base,
+        body.in-battle .right-pad {
           pointer-events: auto;
         }
-        body.in-battle .dpad {
-          grid-template-columns: repeat(3, 40px);
-          grid-template-rows: repeat(3, 38px);
-          gap: 2px;
+        body.in-battle .joystick-base {
+          width: 104px;
+          height: 104px;
         }
-        body.in-battle .action-pad {
-          flex-direction: column;
-          gap: 6px;
+        body.in-battle .touch-btn {
+          width: 50px;
+          height: 50px;
         }
-        body.in-battle .action-pad .touch-btn {
-          width: 58px;
-          height: 44px;
+        body.in-battle .touch-btn.btn-attack {
+          width: 74px;
+          height: 74px;
         }
         body.in-battle .settlement-panel.visible {
           position: fixed;
@@ -428,12 +537,17 @@
         <span id="network-banner-msg"></span>
         <button id="btn-retry-sync" type="button">重試</button>
       </div>
+
       <!-- HOME / COLLECTION -->
       <section id="view-home" class="view active">
         <div id="empty-guide" class="card empty-guide" style="display: none">
           <div style="font-size: 18px; font-weight: 700">還沒有任何格鬥家！</div>
-          <div style="color: #94a3b8">掃描身邊任意一個 QRCode（發票、包裝、名片…）來獲得專屬格鬥家。</div>
-          <button id="empty-scan-btn" type="button" class="primary">前往掃描 QRCode</button>
+          <div style="color: #94a3b8">掃描身邊任意 QRCode，或先用免費範例角色直接開打！</div>
+          <img class="sample-qr-img" src="./sample-qr.png" alt="範例 QRCode" />
+          <div class="row" style="justify-content: center">
+            <button id="btn-sample-start" type="button" class="primary">用範例角色直接開始</button>
+            <button id="empty-scan-btn" type="button">前往掃描 QRCode</button>
+          </div>
         </div>
 
         <div id="collection-section" class="card">
@@ -456,6 +570,8 @@
               <div id="detail-moves" class="moves-list"></div>
               <div class="row" style="margin-top: 6px">
                 <button id="detail-battle-btn" type="button" class="primary">以此角色出戰</button>
+                <button id="detail-challenge-btn" type="button">產生挑戰卡 QR</button>
+                <button id="detail-transfer-btn" type="button">產生搬家碼 QR</button>
                 <button id="detail-delete-btn" type="button" class="danger">刪除角色</button>
                 <span id="detail-delete-confirm" class="row" style="display: none; gap: 6px">
                   <span style="font-size: 13px; color: #fca5a5">確定刪除？</span>
@@ -465,6 +581,18 @@
               </div>
             </div>
           </div>
+          <div id="qr-export-panel" class="qr-export-panel">
+            <strong id="qr-export-title"></strong>
+            <div id="qr-export-warning" class="qr-export-warning"></div>
+            <canvas id="qr-export-canvas" width="240" height="240"></canvas>
+            <input id="qr-export-text" type="text" readonly style="width: 100%; max-width: 420px; font-size: 12px" />
+            <div class="row" style="justify-content: center">
+              <button id="qr-export-download" type="button" class="primary">下載 PNG</button>
+              <button id="qr-export-copy" type="button">複製文字</button>
+              <button id="qr-export-close" type="button">關閉</button>
+            </div>
+            <div id="qr-export-msg" style="font-size: 12px; color: #86efac"></div>
+          </div>
         </div>
       </section>
 
@@ -473,7 +601,7 @@
         <div class="card scanner-box">
           <strong>掃描 QRCode 獲得格鬥家</strong>
           <div style="font-size: 13px; color: #94a3b8">
-            QR 原文僅在本機進行 SHA-256 雜湊，不會儲存或上傳原文。同一 QR 重掃會得到同一名角色。
+            QR 原始位元組僅在本機進行 SHA-256 雜湊，不會儲存或上傳原文。同一 QR 重掃會得到同一名角色。
           </div>
           <div class="row">
             <button id="btn-start-cam" type="button" class="primary">開啟相機掃描</button>
@@ -482,14 +610,59 @@
               上傳 QR 圖片
               <input id="input-qr-file" type="file" accept="image/*" style="display: none" />
             </label>
+            <button id="btn-scan-sample" type="button">使用範例 QR（免費）</button>
           </div>
           <video id="scan-video" playsinline muted></video>
+          <div id="card-paste-box" class="row" style="border-top: 1px solid #2b354b; padding-top: 10px">
+            <input
+              id="input-card-paste"
+              type="text"
+              placeholder="貼上挑戰卡 (QRFC1:) 或搬家碼 (QRFM1:) 文字"
+              style="flex: 1; min-width: 180px"
+            />
+            <button id="btn-card-paste" type="button">載入卡片 / 搬家碼</button>
+          </div>
           <div id="dev-text-box" class="row" style="display: none; border-top: 1px solid #2b354b; padding-top: 10px">
             <span style="font-size: 12px; color: #fbbf24">[開發模式]</span>
             <input id="input-dev-text" type="text" placeholder="輸入任意文字模擬 QRCode" style="flex: 1; min-width: 180px" />
             <button id="btn-dev-scan" type="button">生成</button>
           </div>
           <div id="scan-status" class="status-msg">請開啟相機或上傳含有 QRCode 的圖片。</div>
+        </div>
+
+        <div id="challenge-preview-card" class="card" style="display: none">
+          <div class="detail-layout">
+            <canvas
+              id="challenge-preview-canvas"
+              width="140"
+              height="140"
+              style="image-rendering: pixelated; background: #0d1118; border-radius: 8px"
+            ></canvas>
+            <div class="detail-info">
+              <div style="font-size: 18px; font-weight: 700" id="challenge-preview-name"></div>
+              <div id="challenge-preview-meta" style="color: #94a3b8; font-size: 13px"></div>
+              <div id="challenge-preview-stats" style="font-size: 14px; font-weight: 600"></div>
+              <div id="challenge-preview-moves" class="moves-list"></div>
+              <div style="font-size: 12px; color: #7dd3fc">
+                挑戰卡僅供對戰（不收進收藏、不扣掃描次數），經驗規則同一般 CPU 戰。
+              </div>
+              <div class="row" style="margin-top: 4px">
+                <label>
+                  我方角色
+                  <select id="challenge-pick-p1"></select>
+                </label>
+                <label>
+                  等級規則
+                  <select id="challenge-rule">
+                    <option value="free">自由（實際等級）</option>
+                    <option value="fair">公平（雙方 Lv.15）</option>
+                  </select>
+                </label>
+                <button id="btn-start-challenge" type="button" class="primary">開始挑戰！</button>
+                <button id="btn-cancel-challenge" type="button">取消</button>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -521,11 +694,20 @@
             </label>
             <button id="btn-start-match" type="button" class="primary">開打！</button>
           </div>
+          <div class="row" style="margin-top: 8px; font-size: 13px; color: #cbd5e1">
+            <label style="display: inline-flex; align-items: center; gap: 4px">
+              <input id="opt-shake" type="checkbox" checked /> 畫面震動
+            </label>
+            <label style="display: inline-flex; align-items: center; gap: 4px">
+              <input id="opt-vibrate" type="checkbox" checked /> 觸覺震動
+            </label>
+          </div>
           <div id="battle-setup-msg" style="font-size: 13px; color: #fca5a5; margin-top: 8px"></div>
         </div>
 
         <div id="arena-wrap" class="arena-wrap" style="display: none">
           <button id="btn-exit-battle" type="button" class="battle-exit-btn">← 退出</button>
+          <div class="portrait-hint">橫放手機更好玩</div>
           <canvas id="arena" width="800" height="450"></canvas>
 
           <div id="settlement-panel" class="card settlement-panel">
@@ -538,21 +720,20 @@
           </div>
 
           <div id="touch-controls" class="touch-controls">
-            <div class="dpad">
-              <div></div>
-              <div class="touch-btn" data-touch-btn="up">↑</div>
-              <div></div>
-              <div class="touch-btn" data-touch-btn="left">←</div>
-              <div></div>
-              <div class="touch-btn" data-touch-btn="right">→</div>
-              <div></div>
-              <div class="touch-btn" data-touch-btn="down">↓</div>
-              <div></div>
+            <div id="joystick-base" class="joystick-base">
+              <div id="joystick-knob" class="joystick-knob"></div>
             </div>
-            <div class="action-pad">
-              <div class="touch-btn" data-touch-btn="attack">攻</div>
-              <div class="touch-btn" data-touch-btn="jump">跳</div>
-              <div class="touch-btn" data-touch-btn="defend">防</div>
+            <div class="right-pad">
+              <div class="special-row">
+                <div class="special-btn" data-special-idx="0"><span class="sp-name">特技1</span><span class="sp-cd">OK</span></div>
+                <div class="special-btn" data-special-idx="1"><span class="sp-name">特技2</span><span class="sp-cd">OK</span></div>
+                <div class="special-btn" data-special-idx="2"><span class="sp-name">特技3</span><span class="sp-cd">OK</span></div>
+              </div>
+              <div class="main-action-row">
+                <div class="touch-btn" data-touch-btn="defend">防</div>
+                <div class="touch-btn" data-touch-btn="jump">跳</div>
+                <div class="touch-btn btn-attack" data-touch-btn="attack">攻</div>
+              </div>
             </div>
           </div>
 
