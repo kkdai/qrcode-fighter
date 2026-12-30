@@ -9,7 +9,7 @@
 - 生成與戰鬥邏輯只用整數運算與指定的亂數來源，結果可重現。
 
 ## 2. 生成規則
-客戶端只送出 `qrHash = sha256hex(QR 文字的 UTF-8 bytes)`（不 trim，不上傳原文）。
+客戶端只送出 `qrHash = sha256hex(QR 原始位元組)`（UTF-8 QR 即其 UTF-8 bytes，不 trim，不上傳原文）。
 伺服器計算 `seed = HMAC-SHA256(GEN_SECRET, "qrf:v1:" + qrHash)`。GEN_SECRET 只在伺服器，避免玩家離線窮舉好角色。
 把 seed 32 bytes 切成 8 個 big-endian uint32 `w0..w7`。
 

@@ -23,7 +23,17 @@ function main(): void {
     Boolean(process.env.FIRESTORE_EMULATOR_HOST) ||
     (isProd && process.env.STORE_BACKEND !== 'memory');
 
-  const store: Store = useFirestore ? new FirestoreStore() : new MemoryStore();
+  const firestoreDatabase = process.env.FIRESTORE_DATABASE;
+  if (isProd && useFirestore && !firestoreDatabase) {
+    process.stderr.write(
+      'FATAL: FIRESTORE_DATABASE environment variable must be set in production.\n',
+    );
+    process.exit(1);
+  }
+
+  const store: Store = useFirestore
+    ? new FirestoreStore(undefined, firestoreDatabase)
+    : new MemoryStore();
   const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   const staticDir = resolve(rootDir, 'dist');
   const port = Number(process.env.PORT ?? 8080);

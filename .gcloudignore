@@ -1,0 +1,18 @@
+# Upload only what Cloud Build / Dockerfile needs.
+/*
+!/package.json
+!/package-lock.json
+!/index.html
+!/viewer.html
+!/vite.config.ts
+!/tsconfig.json
+!/public
+!/src
+!/Dockerfile
+!/.dockerignore
+node_modules/
+dist/
+.env*
+*.log
+*.test.ts
+.DS_Store

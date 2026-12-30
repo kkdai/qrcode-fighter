@@ -23,8 +23,9 @@ import type {
 export class FirestoreStore implements Store {
   private readonly db: Firestore;
 
-  constructor(firestore?: Firestore) {
-    this.db = firestore ?? new Firestore();
+  constructor(firestore?: Firestore, databaseId?: string) {
+    const dbId = databaseId ?? process.env.FIRESTORE_DATABASE;
+    this.db = firestore ?? new Firestore(dbId ? { databaseId: dbId } : undefined);
   }
 
   private playerRef(playerId: string) {
@@ -70,6 +71,7 @@ export class FirestoreStore implements Store {
         tokenHash: params.tokenHash,
         createdAt: params.nowMs,
         balanceCache: SIGNUP_BONUS,
+        fighterCount: 0,
         activeMatches: [],
       };
       const entry: LedgerEntry = {
@@ -119,20 +121,17 @@ export class FirestoreStore implements Store {
     const playerRef = this.playerRef(playerId);
     const dailyRef = this.ledgerCol(playerId).doc(dailyKey);
 
-    return this.db.runTransaction(async (tx) => {
-      const [ledgerSnap, fightersSnap, dailySnap] = await Promise.all([
-        tx.get(this.ledgerCol(playerId)),
-        tx.get(this.fightersCol(playerId)),
+    // O(1) transaction: only reads playerRef + dailyRef (never scans full ledger)
+    const balance = await this.db.runTransaction(async (tx) => {
+      const [playerSnap, dailySnap] = await Promise.all([
+        tx.get(playerRef),
         tx.get(dailyRef),
       ]);
-
-      let balance = 0;
-      for (const doc of ledgerSnap.docs) {
-        balance += (doc.data().delta as number) ?? 0;
-      }
+      const pData = playerSnap.exists ? (playerSnap.data() as Partial<PlayerRecord>) : {};
+      let bal = pData.balanceCache ?? 0;
 
       if (!dailySnap.exists) {
-        const delta = Math.max(0, DAILY_MIN_BALANCE - balance);
+        const delta = Math.max(0, DAILY_MIN_BALANCE - bal);
         const entry: LedgerEntry = {
           id: dailyKey,
           playerId,
@@ -141,14 +140,16 @@ export class FirestoreStore implements Store {
           idempotencyKey: dailyKey,
           createdAt: nowMs,
         };
-        balance += delta;
+        bal += delta;
         tx.set(dailyRef, entry);
-        tx.set(playerRef, { balanceCache: balance }, { merge: true });
+        tx.set(playerRef, { balanceCache: bal }, { merge: true });
       }
-
-      const fighters = fightersSnap.docs.map((d) => d.data() as OwnedFighter);
-      return { playerId, balance, fighters };
+      return bal;
     });
+
+    const fightersSnap = await this.fightersCol(playerId).get();
+    const fighters = fightersSnap.docs.map((d) => d.data() as OwnedFighter);
+    return { playerId, balance, fighters };
   }
 
   async scanQr(params: {
@@ -170,18 +171,18 @@ export class FirestoreStore implements Store {
     const consumeRef = this.ledgerCol(params.playerId).doc(consumeKey);
     const fighterRef = this.fightersCol(params.playerId).doc(params.fighterId);
 
+    // O(1) transaction: only 4 single-document reads (player, daily, consume, fighter)
     return this.db.runTransaction(async (tx) => {
-      const [ledgerSnap, fightersSnap, dailySnap, consumeSnap] = await Promise.all([
-        tx.get(this.ledgerCol(params.playerId)),
-        tx.get(this.fightersCol(params.playerId)),
+      const [playerSnap, dailySnap, consumeSnap, fighterSnap] = await Promise.all([
+        tx.get(playerRef),
         tx.get(dailyRef),
         tx.get(consumeRef),
+        tx.get(fighterRef),
       ]);
 
-      let balance = 0;
-      for (const doc of ledgerSnap.docs) {
-        balance += (doc.data().delta as number) ?? 0;
-      }
+      const pData = playerSnap.exists ? (playerSnap.data() as Partial<PlayerRecord>) : {};
+      let balance = pData.balanceCache ?? 0;
+      const fighterCount = pData.fighterCount ?? 0;
 
       if (!dailySnap.exists) {
         const delta = Math.max(0, DAILY_MIN_BALANCE - balance);
@@ -196,14 +197,15 @@ export class FirestoreStore implements Store {
         balance += delta;
       }
 
-      const fighters = fightersSnap.docs.map((d) => d.data() as OwnedFighter);
-      const existing = fighters.find((f) => f.qrHash === params.qrHash);
-      if (existing) {
-        tx.set(playerRef, { balanceCache: balance }, { merge: true });
+      if (fighterSnap.exists) {
+        const existing = fighterSnap.data() as OwnedFighter;
+        if (!dailySnap.exists) {
+          tx.set(playerRef, { balanceCache: balance }, { merge: true });
+        }
         return { fighter: existing, charged: false, balance };
       }
 
-      if (fighters.length >= MAX_COLLECTION_SIZE) {
+      if (fighterCount >= MAX_COLLECTION_SIZE) {
         throw new StoreError('collection_full', 409);
       }
 
@@ -240,18 +242,29 @@ export class FirestoreStore implements Store {
       };
 
       tx.set(fighterRef, owned);
-      tx.set(playerRef, { balanceCache: balance }, { merge: true });
+      tx.set(
+        playerRef,
+        { balanceCache: balance, fighterCount: fighterCount + 1 },
+        { merge: true },
+      );
 
       return { fighter: owned, charged, balance };
     });
   }
 
   async deleteFighter(playerId: string, fighterId: string): Promise<boolean> {
-    const ref = this.fightersCol(playerId).doc(fighterId);
+    const playerRef = this.playerRef(playerId);
+    const fighterRef = this.fightersCol(playerId).doc(fighterId);
     return this.db.runTransaction(async (tx) => {
-      const snap = await tx.get(ref);
-      if (!snap.exists) return false;
-      tx.delete(ref);
+      const [playerSnap, fighterSnap] = await Promise.all([
+        tx.get(playerRef),
+        tx.get(fighterRef),
+      ]);
+      if (!fighterSnap.exists) return false;
+      const pData = playerSnap.exists ? (playerSnap.data() as Partial<PlayerRecord>) : {};
+      const nextCount = Math.max(0, (pData.fighterCount ?? 1) - 1);
+      tx.delete(fighterRef);
+      tx.set(playerRef, { fighterCount: nextCount }, { merge: true });
       return true;
     });
   }
@@ -403,5 +416,14 @@ export class FirestoreStore implements Store {
       tx.set(playerRef, { activeMatches: nextActive }, { merge: true });
       return settled;
     });
+  }
+
+  async getLedgerSum(playerId: string): Promise<number> {
+    const snap = await this.ledgerCol(playerId).get();
+    let sum = 0;
+    for (const doc of snap.docs) {
+      sum += (doc.data().delta as number) ?? 0;
+    }
+    return sum;
   }
 }

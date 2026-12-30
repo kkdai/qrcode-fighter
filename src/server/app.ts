@@ -169,6 +169,10 @@ export function createRequestHandler(
         return jsonResponse(404, { error: 'not_found' });
       }
 
+      if (method === 'GET' && pathname === '/api/health') {
+        return jsonResponse(200, { ok: true });
+      }
+
       if (method === 'POST' && pathname === '/api/players') {
         const playerId = `p_${randomBytes(12).toString('hex')}`;
         const token = randomBytes(32).toString('hex');

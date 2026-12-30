@@ -50,8 +50,9 @@ function balanceStats(hp: number, atk: number, def: number): Stats {
   return { hp, atk, def };
 }
 
-export function qrHash(text: string): string {
-  return bytesToHex(sha256(utf8ToBytes(text)));
+export function qrHash(input: string | Uint8Array): string {
+  const bytes = typeof input === 'string' ? utf8ToBytes(input) : input;
+  return bytesToHex(sha256(bytes));
 }
 
 export function generateFighter(hash: string, secret: string): Fighter {

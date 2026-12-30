@@ -125,6 +125,7 @@ export class MemoryStore implements Store {
         tokenHash: params.tokenHash,
         createdAt: params.nowMs,
         balanceCache: 0,
+        fighterCount: 0,
         activeMatches: [],
       };
       this.players.set(params.playerId, player);
@@ -218,6 +219,8 @@ export class MemoryStore implements Store {
       };
       list.push(owned);
       this.fighters.set(params.playerId, list);
+      const p = this.players.get(params.playerId);
+      if (p) p.fighterCount = list.length;
 
       return { fighter: cloneFighter(owned), charged, balance };
     });
@@ -229,6 +232,8 @@ export class MemoryStore implements Store {
       const next = list.filter((f) => f.id !== fighterId);
       if (next.length === list.length) return false;
       this.fighters.set(playerId, next);
+      const p = this.players.get(playerId);
+      if (p) p.fighterCount = next.length;
       return true;
     });
   }
@@ -361,5 +366,9 @@ export class MemoryStore implements Store {
       }
       return structuredClone(settled);
     });
+  }
+
+  async getLedgerSum(playerId: string): Promise<number> {
+    return this.withLock(`player:${playerId}`, () => this.computeBalance(playerId));
   }
 }

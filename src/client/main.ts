@@ -53,21 +53,32 @@ function drawFighterThumb(canvas: HTMLCanvasElement, fighter: OwnedFighter, scal
   });
 }
 
-async function createFighterSource(): Promise<{
+async function createFighterSource(
+  onStorageError: (msg: string) => void,
+): Promise<{
   source: FighterSource;
   serverSource: ServerFighterSource | null;
 }> {
   // Dev-only local mode (?local=1); tree-shaken completely in production builds so no dev secret is bundled
   if (import.meta.env.DEV && new URLSearchParams(window.location.search).get('local') === '1') {
     const { LocalFighterSource } = await import('./fighterSource.ts');
-    return { source: new LocalFighterSource(), serverSource: null };
+    return {
+      source: new LocalFighterSource(undefined, undefined, undefined, onStorageError),
+      serverSource: null,
+    };
   }
-  const serverSource = new ServerFighterSource();
+  const serverSource = new ServerFighterSource('', undefined, undefined, onStorageError);
   return { source: serverSource, serverSource };
 }
 
 async function main(): Promise<void> {
-  const { source, serverSource } = await createFighterSource();
+  const storageWarning = document.getElementById('storage-warning') as HTMLElement;
+  const showStorageWarning = (msg: string): void => {
+    storageWarning.textContent = msg;
+    storageWarning.style.display = 'block';
+  };
+
+  const { source, serverSource } = await createFighterSource(showStorageWarning);
 
   // Navigation & Views
   const balanceBadge = document.getElementById('balance-badge') as HTMLElement;
@@ -105,6 +116,10 @@ async function main(): Promise<void> {
   const detailMoves = document.getElementById('detail-moves') as HTMLElement;
   const detailBattleBtn = document.getElementById('detail-battle-btn') as HTMLButtonElement;
   const detailDeleteBtn = document.getElementById('detail-delete-btn') as HTMLButtonElement;
+  const detailDeleteConfirm = document.getElementById('detail-delete-confirm') as HTMLElement;
+  const detailDeleteYes = document.getElementById('detail-delete-yes') as HTMLButtonElement;
+  const detailDeleteNo = document.getElementById('detail-delete-no') as HTMLButtonElement;
+  const btnExitBattle = document.getElementById('btn-exit-battle') as HTMLButtonElement;
 
   // Scanner elements
   const btnStartCam = document.getElementById('btn-start-cam') as HTMLButtonElement;
@@ -195,9 +210,21 @@ async function main(): Promise<void> {
     btnStopCam.style.display = 'none';
   }
 
+  function setInBattleClass(active: boolean): void {
+    document.body.classList.toggle('in-battle', active);
+  }
+
+  function resetDeleteConfirm(): void {
+    detailDeleteConfirm.style.display = 'none';
+    detailDeleteBtn.style.display = 'inline-block';
+  }
+
   function switchView(next: ViewId): void {
     if (activeView === 'scan' && next !== 'scan') {
       stopCamera();
+    }
+    if (next !== 'battle') {
+      setInBattleClass(false);
     }
     activeView = next;
     for (const id of ['home', 'scan', 'battle'] as ViewId[]) {
@@ -210,6 +237,7 @@ async function main(): Promise<void> {
   }
 
   function renderDetail(f: OwnedFighter | null): void {
+    resetDeleteConfirm();
     if (!f) {
       detailCard.style.display = 'none';
       return;
@@ -411,6 +439,7 @@ async function main(): Promise<void> {
     }
 
     arenaWrap.style.display = 'flex';
+    setInBattleClass(true);
     matchState = createMatch({
       fighters: [p1Config, p2Config],
       seed,
@@ -495,15 +524,33 @@ async function main(): Promise<void> {
     if (selectedId) pickP1.value = selectedId;
   });
 
-  detailDeleteBtn.addEventListener('click', async () => {
+  detailDeleteBtn.addEventListener('click', () => {
+    if (!selectedId) return;
+    detailDeleteBtn.style.display = 'none';
+    detailDeleteConfirm.style.display = 'inline-flex';
+  });
+
+  detailDeleteNo.addEventListener('click', () => {
+    resetDeleteConfirm();
+  });
+
+  detailDeleteYes.addEventListener('click', async () => {
     if (!selectedId) return;
     try {
       await source.remove(selectedId);
       selectedId = null;
+      resetDeleteConfirm();
       await refreshCollection();
     } catch (err) {
+      resetDeleteConfirm();
       showNetworkError(err instanceof Error ? err.message : String(err));
     }
+  });
+
+  btnExitBattle.addEventListener('click', () => {
+    matchState = null;
+    arenaWrap.style.display = 'none';
+    setInBattleClass(false);
   });
 
   btnStartCam.addEventListener('click', async () => {
@@ -563,6 +610,7 @@ async function main(): Promise<void> {
   btnBackHome.addEventListener('click', () => {
     matchState = null;
     arenaWrap.style.display = 'none';
+    setInBattleClass(false);
     switchView('home');
   });
 

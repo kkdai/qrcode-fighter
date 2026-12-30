@@ -22,6 +22,7 @@ export type PlayerRecord = {
   tokenHash: string;
   createdAt: number;
   balanceCache: number;
+  fighterCount: number;
   activeMatches: ActiveMatchRef[];
 };
 
@@ -133,4 +134,6 @@ export interface Store {
     outcome: 'win' | 'loss' | 'draw';
     nowMs: number;
   }): Promise<MatchSettledResult>;
+
+  getLedgerSum(playerId: string): Promise<number>;
 }

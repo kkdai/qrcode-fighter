@@ -8,7 +8,13 @@ import {
   generateRandomCpuFighter,
 } from './fighterSource.ts';
 import type { StorageLike } from './fighterSource.ts';
-import { decodeQrFromImageData, hashQrPayload } from './scanner.ts';
+import {
+  CameraQrScanner,
+  decodeQrBytesFromImageData,
+  decodeQrFromImageData,
+  hashQrPayload,
+} from './scanner.ts';
+import { ServerFighterSource } from './serverFighterSource.ts';
 
 class MemoryStorage implements StorageLike {
   readonly map = new Map<string, string>();
@@ -197,5 +203,116 @@ describe('QR image decode -> Fighter end-to-end', () => {
   it('returns null when image contains no QR code', () => {
     const blank = new Uint8ClampedArray(64 * 64 * 4).fill(255);
     expect(decodeQrFromImageData(blank, 64, 64)).toBeNull();
+    expect(decodeQrBytesFromImageData(blank, 64, 64)).toBeNull();
+  });
+
+  it('decodes transparent-background QR PNGs by compositing onto white', () => {
+    const payload = 'transparent-bg-qr-test';
+    const { data, width, height } = renderQrToRgba(payload);
+    // Turn all white pixels transparent (alpha = 0)
+    const transparent = new Uint8ClampedArray(data);
+    for (let i = 0; i < transparent.length; i += 4) {
+      if (transparent[i] === 255) {
+        transparent[i] = 0;
+        transparent[i + 1] = 0;
+        transparent[i + 2] = 0;
+        transparent[i + 3] = 0;
+      }
+    }
+    const decodedBytes = decodeQrBytesFromImageData(transparent, width, height);
+    expect(decodedBytes).not.toBeNull();
+    expect(hashQrPayload(decodedBytes!)).toBe(qrHash(payload));
+  });
+
+  it('decodes non-UTF-8 Big5 QR via raw binaryData bytes and hashes raw bytes identically for UTF-8', () => {
+    // UTF-8 QR: raw bytes hash === qrHash(string)
+    const utf8Text = '台灣夜市QR測試';
+    const utf8Img = renderQrToRgba(utf8Text);
+    const utf8Bytes = decodeQrBytesFromImageData(utf8Img.data, utf8Img.width, utf8Img.height);
+    expect(utf8Bytes).not.toBeNull();
+    expect(hashQrPayload(utf8Bytes!)).toBe(qrHash(utf8Text));
+
+    // Big5 bytes for "中文" = [0xA4, 0xA4, 0xA4, 0xE5] (invalid UTF-8 sequence)
+    const big5Bytes = new Uint8Array([0xa4, 0xa4, 0xa4, 0xe5]);
+    const qr = QRCode.create([{ data: big5Bytes, mode: 'byte' }], { errorCorrectionLevel: 'M' });
+    const scale = 6;
+    const margin = 4;
+    const modules = qr.modules.size;
+    const dim = (modules + margin * 2) * scale;
+    const rgba = new Uint8ClampedArray(dim * dim * 4);
+    for (let y = 0; y < dim; y += 1) {
+      for (let x = 0; x < dim; x += 1) {
+        const mx = Math.floor(x / scale) - margin;
+        const my = Math.floor(y / scale) - margin;
+        const dark = mx >= 0 && mx < modules && my >= 0 && my < modules && qr.modules.get(my, mx) === 1;
+        const c = dark ? 0 : 255;
+        const idx = (y * dim + x) * 4;
+        rgba[idx] = c;
+        rgba[idx + 1] = c;
+        rgba[idx + 2] = c;
+        rgba[idx + 3] = 255;
+      }
+    }
+
+    const decoded = decodeQrBytesFromImageData(rgba, dim, dim);
+    expect(decoded).not.toBeNull();
+    expect(Array.from(decoded!)).toEqual([0xa4, 0xa4, 0xa4, 0xe5]);
+    expect(hashQrPayload(decoded!)).toBe(qrHash(big5Bytes));
+  });
+
+  it('stops late-arriving camera stream immediately if stop() is called while awaiting getUserMedia', async () => {
+    let resolveStream!: (s: MediaStream) => void;
+    const pendingStream = new Promise<MediaStream>((res) => {
+      resolveStream = res;
+    });
+
+    let trackStopped = false;
+    let playCalled = false;
+    const fakeStream = {
+      getTracks: () => [{ stop: () => { trackStopped = true; } }],
+    } as unknown as MediaStream;
+    const fakeVideo = {
+      srcObject: null,
+      play: async () => { playCalled = true; },
+      setAttribute: () => {},
+    } as unknown as HTMLVideoElement;
+
+    const scanner = new CameraQrScanner(fakeVideo, () => pendingStream);
+    const startPromise = scanner.start(() => {});
+    // User switches view / clicks stop BEFORE permission prompt resolves
+    scanner.stop();
+    resolveStream(fakeStream);
+    await startPromise;
+
+    expect(trackStopped).toBe(true);
+    expect(playCalled).toBe(false);
+    expect(fakeVideo.srcObject).toBeNull();
+  });
+
+  it('handles blocked/throwing localStorage gracefully and invokes onStorageError without crashing', async () => {
+    const throwingStorage: StorageLike = {
+      getItem: () => { throw new Error('SecurityError'); },
+      setItem: () => { throw new Error('QuotaExceededError'); },
+    };
+
+    const errors: string[] = [];
+    const local = new LocalFighterSource(throwingStorage, DEV_GEN_SECRET, 'qrf:test', (m) => errors.push(m));
+    expect(await local.list()).toEqual([]);
+    const scanned = await local.scan(qrHash('in-memory-fallback'));
+    expect(scanned.isNew).toBe(true);
+    expect(await local.list()).toHaveLength(1);
+    expect(errors.length).toBeGreaterThan(0);
+
+    const serverErrors: string[] = [];
+    const srv = new ServerFighterSource(
+      '',
+      throwingStorage,
+      (async () => new Response(JSON.stringify({ playerId: 'p1', token: 't1' }), { status: 201 })) as unknown as typeof fetch,
+      (m) => serverErrors.push(m),
+    );
+    expect(srv.getBalance()).toBeNull();
+    // Should not throw when storage fails during credential read/write
+    await expect(srv.remove('nonexistent')).resolves.toBeUndefined();
+    expect(serverErrors.length).toBeGreaterThan(0);
   });
 });

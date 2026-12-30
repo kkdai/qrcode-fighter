@@ -75,6 +75,12 @@ describe('M4 HTTP API & replay settlement', () => {
     return (await res.json()) as { playerId: string; token: string };
   }
 
+  it('serves GET /api/health with 200 {ok:true} without auth or store access', async () => {
+    const res = await makeFetch('10.0.0.1')('/api/health');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+  });
+
   it('rejects unauthenticated requests and invalid qrHash with clean {error: code} JSON', async () => {
     const f = makeFetch('10.0.0.10');
     const noAuth = await f('/api/me');
@@ -238,12 +244,19 @@ describe('M4 HTTP API & replay settlement', () => {
     expect(await blocked.json()).toEqual({ error: 'signup_rate_limited' });
   });
 
-  it('refuses to start in production mode when GEN_SECRET is unset', () => {
-    const res = spawnSync(process.execPath, [SERVER_ENTRY], {
+  it('refuses to start in production mode when GEN_SECRET or FIRESTORE_DATABASE is unset', () => {
+    const noSecret = spawnSync(process.execPath, [SERVER_ENTRY], {
       encoding: 'utf8',
-      env: { ...process.env, NODE_ENV: 'production', GEN_SECRET: '' },
+      env: { ...process.env, NODE_ENV: 'production', GEN_SECRET: '', FIRESTORE_DATABASE: 'qrcode-fighter' },
     });
-    expect(res.status).not.toBe(0);
-    expect(res.stderr).toContain('GEN_SECRET');
+    expect(noSecret.status).not.toBe(0);
+    expect(noSecret.stderr).toContain('GEN_SECRET');
+
+    const noDb = spawnSync(process.execPath, [SERVER_ENTRY], {
+      encoding: 'utf8',
+      env: { ...process.env, NODE_ENV: 'production', GEN_SECRET: 'prod-secret', FIRESTORE_DATABASE: '' },
+    });
+    expect(noDb.status).not.toBe(0);
+    expect(noDb.stderr).toContain('FIRESTORE_DATABASE');
   });
 });

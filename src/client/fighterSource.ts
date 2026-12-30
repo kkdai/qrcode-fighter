@@ -97,38 +97,61 @@ function cloneOwned(f: OwnedFighter): OwnedFighter {
   };
 }
 
+export const STORAGE_WARNING_MSG =
+  '瀏覽器封鎖了本機儲存空間（或容量不足），重整頁面後帳號或收藏可能無法保留。';
+
 export class LocalFighterSource implements FighterSource {
-  private readonly storage: StorageLike;
+  private readonly storage: StorageLike | null;
   private readonly secret: string;
   private readonly storageKey: string;
+  private readonly onStorageError?: (message: string) => void;
+  private memoryFallback: OwnedFighter[] = [];
 
   constructor(
-    storage: StorageLike = globalThis.localStorage,
+    storage?: StorageLike,
     secret: string = DEV_GEN_SECRET,
     storageKey: string = STORAGE_KEY,
+    onStorageError?: (message: string) => void,
   ) {
-    this.storage = storage;
+    this.onStorageError = onStorageError;
+    let resolved: StorageLike | null = null;
+    if (storage !== undefined) {
+      resolved = storage;
+    } else {
+      try {
+        resolved = globalThis.localStorage;
+      } catch {
+        this.onStorageError?.(STORAGE_WARNING_MSG);
+      }
+    }
+    this.storage = resolved;
     this.secret = secret;
     this.storageKey = storageKey;
   }
 
   private readAll(): OwnedFighter[] {
+    if (!this.storage) return this.memoryFallback.map(cloneOwned);
     try {
       const raw = this.storage.getItem(this.storageKey);
-      if (!raw) return [];
+      if (!raw) return this.memoryFallback.map(cloneOwned);
       const parsed: unknown = JSON.parse(raw);
       if (typeof parsed !== 'object' || parsed === null) return [];
       const payload = parsed as Partial<StoredPayload>;
       if (payload.version !== STORAGE_VERSION || !Array.isArray(payload.fighters)) {
         return [];
       }
-      return payload.fighters.filter(isValidOwnedFighter).map(cloneOwned);
+      const valid = payload.fighters.filter(isValidOwnedFighter).map(cloneOwned);
+      this.memoryFallback = valid.map(cloneOwned);
+      return valid;
     } catch {
-      return [];
+      this.onStorageError?.(STORAGE_WARNING_MSG);
+      return this.memoryFallback.map(cloneOwned);
     }
   }
 
   private writeAll(fighters: OwnedFighter[]): void {
+    this.memoryFallback = fighters.map(cloneOwned);
+    if (!this.storage) return;
     try {
       const payload: StoredPayload = {
         version: STORAGE_VERSION,
@@ -136,7 +159,7 @@ export class LocalFighterSource implements FighterSource {
       };
       this.storage.setItem(this.storageKey, JSON.stringify(payload));
     } catch {
-      // Ignore storage quota errors cleanly
+      this.onStorageError?.(STORAGE_WARNING_MSG);
     }
   }
 

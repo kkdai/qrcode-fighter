@@ -44,9 +44,10 @@ export function defineStoreContractTests(
 
       const me = await store.getMe(playerId, now);
       expect(me.balance).toBe(4); // 5 signup - 1 consume
+      expect(me.balance).toBe(await store.getLedgerSum(playerId));
       expect(me.fighters).toHaveLength(1);
       expect(me.fighters[0]!.qrHash).toBe(hash);
-    });
+    }, 15000);
 
     it('never drives balance negative under concurrent scans of different QRs', async () => {
       const store = await createStore();
@@ -83,10 +84,11 @@ export function defineStoreContractTests(
 
       const me = await store.getMe(playerId, now);
       expect(me.balance).toBe(0);
+      expect(me.balance).toBe(await store.getLedgerSum(playerId));
       expect(me.fighters).toHaveLength(5);
-    });
+    }, 15000);
 
-    it('grants daily UTC+8 top-up to 3 when balance < 3 and does not recharge deleted QR rescan', async () => {
+    it('grants daily UTC+8 top-up to 3 when balance < 3, keeps balanceCache equal to ledger sum, and does not recharge deleted QR rescan', async () => {
       const store = await createStore();
       const day1 = Date.UTC(2026, 5, 1, 4, 0, 0); // 2026-06-01 12:00 UTC+8
       const day2 = Date.UTC(2026, 5, 2, 4, 0, 0); // 2026-06-02 12:00 UTC+8
@@ -132,8 +134,11 @@ export function defineStoreContractTests(
       expect(rescan.fighter.level).toBe(1);
 
       // Next UTC+8 day -> daily top-up brings balance from 0 to 3 (idempotent on repeat calls)
+      const day2Me = await store.getMe(playerId, day2);
+      expect(day2Me.balance).toBe(3);
+      expect(day2Me.balance).toBe(await store.getLedgerSum(playerId));
       expect((await store.getMe(playerId, day2)).balance).toBe(3);
-      expect((await store.getMe(playerId, day2)).balance).toBe(3);
+      expect(await store.getLedgerSum(playerId)).toBe(3);
     });
 
     it('enforces IP signup limit (5/day) and match settlement idempotency', async () => {

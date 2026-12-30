@@ -1,5 +1,6 @@
 import type { OwnedFighter, Stats } from '../gen/types.ts';
 import type { Input, MatchFighterConfig } from '../sim/index.ts';
+import { STORAGE_WARNING_MSG } from './fighterSource.ts';
 import type { BattleXpResult, FighterSource, ScanResult, StorageLike } from './fighterSource.ts';
 
 const AUTH_STORAGE_KEY = 'qrf:auth';
@@ -50,18 +51,32 @@ export class ApiClientError extends Error {
 
 export class ServerFighterSource implements FighterSource {
   private readonly baseUrl: string;
-  private readonly storage: StorageLike;
+  private readonly storage: StorageLike | null;
   private readonly fetchImpl: typeof fetch;
+  private readonly onStorageError?: (message: string) => void;
+  private memoryCreds: AuthCreds | null = null;
   private cachedBalance: number | null = null;
   private authPromise: Promise<AuthCreds> | null = null;
 
   constructor(
     baseUrl = '',
-    storage: StorageLike = globalThis.localStorage,
+    storage?: StorageLike,
     fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    onStorageError?: (message: string) => void,
   ) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
-    this.storage = storage;
+    this.onStorageError = onStorageError;
+    let resolved: StorageLike | null = null;
+    if (storage !== undefined) {
+      resolved = storage;
+    } else {
+      try {
+        resolved = globalThis.localStorage;
+      } catch {
+        this.onStorageError?.(STORAGE_WARNING_MSG);
+      }
+    }
+    this.storage = resolved;
     this.fetchImpl = fetchImpl;
   }
 
@@ -70,24 +85,30 @@ export class ServerFighterSource implements FighterSource {
   }
 
   private readCreds(): AuthCreds | null {
+    if (this.memoryCreds) return this.memoryCreds;
+    if (!this.storage) return null;
     try {
       const raw = this.storage.getItem(AUTH_STORAGE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<AuthCreds>;
       if (typeof parsed.playerId === 'string' && typeof parsed.token === 'string') {
-        return { playerId: parsed.playerId, token: parsed.token };
+        this.memoryCreds = { playerId: parsed.playerId, token: parsed.token };
+        return this.memoryCreds;
       }
       return null;
     } catch {
+      this.onStorageError?.(STORAGE_WARNING_MSG);
       return null;
     }
   }
 
   private saveCreds(creds: AuthCreds): void {
+    this.memoryCreds = creds;
+    if (!this.storage) return;
     try {
       this.storage.setItem(AUTH_STORAGE_KEY, JSON.stringify(creds));
     } catch {
-      // Ignore storage quota errors
+      this.onStorageError?.(STORAGE_WARNING_MSG);
     }
   }
 
