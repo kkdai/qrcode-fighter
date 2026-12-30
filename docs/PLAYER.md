@@ -22,7 +22,7 @@
 
 ### API
 - `GET /api/me` → 餘額、收藏。
-- `POST /api/scans {qrHash}` → `{fighter, charged, balance}`；餘額不足 402；格式錯 400。
+- `POST /api/scans {qrHash}` → `{fighter, charged, isNew, balance}`（`isNew` 表示這次新增了角色，與有沒有扣次無關，例如範例 QR）；餘額不足 402；格式錯 400。
 - `DELETE /api/fighters/:id`
 - `POST /api/matches {fighterId, mode}` → `{matchId, seed, fighters}`（伺服器決定 CPU 對手與 seed）。
 - `POST /api/matches/:id/result {inputs}` → 伺服器用同一份 `sim` 重播玩家輸入（CPU 輸入由伺服器重算），以重播結果發經驗；未分出勝負不給。同一場只結算一次（重送回同樣結果）。inputs 長度上限 5400+緩衝，body 大小有上限。同一玩家同時最多 3 場未結算，場次 10 分鐘過期。
