@@ -10,8 +10,13 @@ export type SheetMeta = {
   code: string;
   frameSize: [number, number];
   anchor: [number, number];
+  renderScale?: number;
   actions: Record<string, ActionMeta>;
 };
+
+export function getSheetRenderScale(meta: SheetMeta): number {
+  return meta.renderScale ?? 1.2;
+}
 
 export type EffectsMeta = {
   frameSize: [number, number];
@@ -32,6 +37,14 @@ function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
   const n = parseInt(clean, 16);
   return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+}
+
+function lighten(rgb: [number, number, number]): [number, number, number] {
+  return [
+    Math.min(255, Math.round(rgb[0] + (255 - rgb[0]) * 0.36)),
+    Math.min(255, Math.round(rgb[1] + (255 - rgb[1]) * 0.36)),
+    Math.min(255, Math.round(rgb[2] + (255 - rgb[2]) * 0.36)),
+  ];
 }
 
 function darken(rgb: [number, number, number]): [number, number, number] {
@@ -64,12 +77,16 @@ function applyPaletteSwap(img: HTMLImageElement, paletteId: PaletteId): HTMLCanv
 
   const p = PALETTES[paletteId];
   const hairL = hexToRgb(p.hair);
+  const hairH = lighten(hairL);
   const hairD = darken(hairL);
   const priL = hexToRgb(p.primary);
+  const priH = lighten(priL);
   const priD = darken(priL);
   const secL = hexToRgb(p.secondary);
+  const secH = lighten(secL);
   const secD = darken(secL);
   const accL = hexToRgb(p.accent);
+  const accH = lighten(accL);
   const accD = darken(accL);
 
   for (let i = 0; i < d.length; i += 4) {
@@ -79,12 +96,16 @@ function applyPaletteSwap(img: HTMLImageElement, paletteId: PaletteId): HTMLCanv
     const b = d[i + 2]!;
 
     let rep: [number, number, number] | null = null;
-    if (r === 255 && g === 0 && b === 255) rep = hairL;
+    if (r === 255 && g === 140 && b === 255) rep = hairH;
+    else if (r === 255 && g === 0 && b === 255) rep = hairL;
     else if (r === 176 && g === 0 && b === 176) rep = hairD;
+    else if (r === 255 && g === 140 && b === 140) rep = priH;
     else if (r === 255 && g === 0 && b === 0) rep = priL;
     else if (r === 176 && g === 0 && b === 0) rep = priD;
+    else if (r === 140 && g === 255 && b === 140) rep = secH;
     else if (r === 0 && g === 255 && b === 0) rep = secL;
     else if (r === 0 && g === 176 && b === 0) rep = secD;
+    else if (r === 140 && g === 140 && b === 255) rep = accH;
     else if (r === 0 && g === 0 && b === 255) rep = accL;
     else if (r === 0 && g === 0 && b === 176) rep = accD;
 

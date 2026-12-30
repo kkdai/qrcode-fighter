@@ -10,7 +10,7 @@ import {
 import type { CharacterId, GrowthId } from '../gen/types.ts';
 import { MATCH_SECONDS, SPECIALS } from '../sim/index.ts';
 import { CURVE_DESC_LABELS, KIND_LABELS } from './labels.ts';
-import { loadCharacterSprite } from './sprites.ts';
+import { getSheetRenderScale, loadCharacterSprite } from './sprites.ts';
 
 const MOVE_DESCRIPTIONS: Readonly<Record<CharacterId, readonly [string, string, string, string, string, string]>> = {
   // 0: 鍛哥（鐵匠）
@@ -121,7 +121,7 @@ function drawIdleSprite(canvas: HTMLCanvasElement, characterId: CharacterId): vo
     const act = sheet.meta.actions.idle;
     const rect = act?.frames[0];
     if (!act || !rect) return;
-    const scale = 1.05;
+    const scale = 1.05 * (getSheetRenderScale(sheet.meta) / 1.2);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(

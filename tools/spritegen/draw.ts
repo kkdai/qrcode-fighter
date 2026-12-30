@@ -1,16 +1,21 @@
 export type RGBA = readonly [number, number, number, number];
 
-// Fixed key colors for 4-slot palette replacement (light + dark shades)
+// Fixed key colors for 4-slot palette replacement (3-tone: highlight + mid/light + dark shades)
+// Legacy 2-tone sheets use Light + Dark; new 3-tone sheets also use Hi for top-left highlights.
 export const KEY_COLORS = {
+  hairHi: [255, 140, 255, 255] as RGBA,
   hairLight: [255, 0, 255, 255] as RGBA,
   hairDark: [176, 0, 176, 255] as RGBA,
+  primaryHi: [255, 140, 140, 255] as RGBA,
   primaryLight: [255, 0, 0, 255] as RGBA,
   primaryDark: [176, 0, 0, 255] as RGBA,
+  secondaryHi: [140, 255, 140, 255] as RGBA,
   secondaryLight: [0, 255, 0, 255] as RGBA,
   secondaryDark: [0, 176, 0, 255] as RGBA,
+  accentHi: [140, 140, 255, 255] as RGBA,
   accentLight: [0, 0, 255, 255] as RGBA,
   accentDark: [0, 0, 176, 255] as RGBA,
-  // Fixed non-swapped colors
+  // Fixed non-swapped colors (legacy values preserved byte-for-byte for characters 1-5 & effects)
   outline: [24, 24, 36, 255] as RGBA,
   skinLight: [244, 203, 168, 255] as RGBA,
   skinDark: [210, 155, 114, 255] as RGBA,
@@ -21,6 +26,21 @@ export const KEY_COLORS = {
   fxGlow: [255, 138, 51, 255] as RGBA,
   fxCyan: [110, 231, 255, 255] as RGBA,
   fxGreen: [110, 240, 140, 255] as RGBA,
+  // Forge 160x160 3-tone fixed colors (separate names so legacy sheets stay byte-identical)
+  forgeOutline: [22, 20, 32, 255] as RGBA,
+  forgeSkinHi: [255, 224, 194, 255] as RGBA,
+  forgeSkinMid: [240, 196, 158, 255] as RGBA,
+  forgeSkinDark: [194, 138, 98, 255] as RGBA,
+  leatherHi: [164, 114, 74, 255] as RGBA,
+  leatherMid: [118, 76, 46, 255] as RGBA,
+  leatherDark: [76, 46, 28, 255] as RGBA,
+  woodHi: [196, 146, 92, 255] as RGBA,
+  woodMid: [142, 98, 56, 255] as RGBA,
+  woodDark: [94, 62, 34, 255] as RGBA,
+  forgeMetalHi: [240, 246, 252, 255] as RGBA,
+  forgeMetalMid: [188, 202, 218, 255] as RGBA,
+  forgeMetalDark: [104, 118, 138, 255] as RGBA,
+  forgeFxBright: [255, 236, 116, 255] as RGBA,
 } as const;
 
 export class PixelCanvas {
@@ -98,6 +118,7 @@ export class PixelCanvas {
     radius: number,
     color: RGBA,
     shade?: RGBA,
+    highlight?: RGBA,
   ): void {
     const dx = x1 - x0;
     const dy = y1 - y0;
@@ -107,8 +128,132 @@ export class PixelCanvas {
       const px = x0 + dx * t;
       const py = y0 + dy * t;
       this.fillCircle(px, py, radius, color);
+      if (highlight && radius >= 2.5) {
+        this.fillCircle(px - radius * 0.28, py - radius * 0.28, radius * 0.5, highlight);
+      }
       if (shade && radius >= 2) {
         this.fillCircle(px + radius * 0.25, py + radius * 0.3, radius * 0.55, shade);
+      }
+    }
+  }
+
+  /** Filled convex/simple polygon via scanline rasterizer (crisp pixel art, no AA). */
+  fillPolygon(points: readonly (readonly [number, number])[], color: RGBA): void {
+    if (points.length < 3) return;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const [, y] of points) {
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const y0 = Math.floor(minY);
+    const y1 = Math.ceil(maxY);
+    for (let y = y0; y <= y1; y += 1) {
+      const intersections: number[] = [];
+      for (let i = 0; i < points.length; i += 1) {
+        const [ax, ay] = points[i]!;
+        const [bx, by] = points[(i + 1) % points.length]!;
+        if ((ay <= y && by > y) || (by <= y && ay > y)) {
+          const t = (y - ay) / (by - ay);
+          intersections.push(ax + t * (bx - ax));
+        }
+      }
+      intersections.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < intersections.length; i += 2) {
+        const xStart = Math.round(intersections[i]!);
+        const xEnd = Math.round(intersections[i + 1]!);
+        for (let x = xStart; x <= xEnd; x += 1) {
+          this.setPixel(x, y, color);
+        }
+      }
+    }
+  }
+
+  /** Draw a thick pixel-art arc (great for hammer swing motion smears!). */
+  drawArc(
+    cx: number,
+    cy: number,
+    rInner: number,
+    rOuter: number,
+    startAngle: number,
+    endAngle: number,
+    color: RGBA,
+  ): void {
+    const x0 = Math.floor(cx - rOuter - 1);
+    const x1 = Math.ceil(cx + rOuter + 1);
+    const y0 = Math.floor(cy - rOuter - 1);
+    const y1 = Math.ceil(cy + rOuter + 1);
+    const rIn2 = rInner * rInner;
+    const rOut2 = rOuter * rOuter;
+    const norm = (a: number): number => {
+      let v = a % (Math.PI * 2);
+      if (v < 0) v += Math.PI * 2;
+      return v;
+    };
+    const s = norm(startAngle);
+    const e = norm(endAngle);
+    for (let y = y0; y <= y1; y += 1) {
+      for (let x = x0; x <= x1; x += 1) {
+        const dx = x - cx;
+        const dy = y - cy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < rIn2 || d2 > rOut2) continue;
+        const a = norm(Math.atan2(dy, dx));
+        const inRange = s <= e ? a >= s && a <= e : a >= s || a <= e;
+        if (inRange) {
+          this.setPixel(x, y, color);
+        }
+      }
+    }
+  }
+
+  /** Draws a 3-tone shaded box with top-left highlight and bottom-right shadow. */
+  fillShadedRect(
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    hi: RGBA,
+    mid: RGBA,
+    dark: RGBA,
+    bevel = 2,
+  ): void {
+    this.fillRect(x, y, w, h, mid);
+    this.fillRect(x, y, w, bevel, hi);
+    this.fillRect(x, y, bevel, h, hi);
+    this.fillRect(x, y + h - bevel, w, bevel, dark);
+    this.fillRect(x + w - bevel, y, bevel, h, dark);
+  }
+
+  /** Draws a 3-tone shaded ellipse with top-left light source. */
+  fillShadedEllipse(
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    hi: RGBA,
+    mid: RGBA,
+    dark: RGBA,
+  ): void {
+    const x0 = Math.floor(cx - rx);
+    const x1 = Math.ceil(cx + rx);
+    const y0 = Math.floor(cy - ry);
+    const y1 = Math.ceil(cy + ry);
+    for (let py = y0; py <= y1; py += 1) {
+      for (let px = x0; px <= x1; px += 1) {
+        const nx = (px - cx) / rx;
+        const ny = (py - cy) / ry;
+        const d = nx * nx + ny * ny;
+        if (d > 1) continue;
+        // Directional dot with top-left light (-0.65, -0.75)
+        const light = -nx * 0.65 - ny * 0.75;
+        if (light > 0.35) {
+          this.setPixel(px, py, hi);
+        } else if (light < -0.25) {
+          this.setPixel(px, py, dark);
+        } else {
+          this.setPixel(px, py, mid);
+        }
       }
     }
   }

@@ -1,7 +1,7 @@
 import { CHARACTERS, PALETTE_COUNT } from '../gen/registry.ts';
 import type { CharacterId, MoveSlot, PaletteId } from '../gen/types.ts';
 import { getSpecial } from '../sim/index.ts';
-import { loadCharacterSprite } from './sprites.ts';
+import { getSheetRenderScale, loadCharacterSprite } from './sprites.ts';
 import type { LoadedSpriteSheet } from './sprites.ts';
 
 const ACTION_ORDER = [
@@ -130,7 +130,7 @@ function main(): void {
       ctx.save();
       ctx.translate(144, 264);
       if (flipCheck.checked) ctx.scale(-1, 1);
-      const scale = 2.5;
+      const scale = 2.5 * (getSheetRenderScale(sheet.meta) / 1.2);
       ctx.drawImage(
         sheet.canvas,
         rect.x,

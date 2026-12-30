@@ -6,6 +6,7 @@ import { SAMPLE_QR_TEXT } from '../../src/gen/generate.ts';
 import { CHARACTERS } from '../../src/gen/registry.ts';
 import type { CharacterId, MoveSlot } from '../../src/gen/types.ts';
 import { KEY_COLORS, PixelCanvas } from './draw.ts';
+import { generateForgeSheet } from './forge.ts';
 import { encodePng } from './png.ts';
 
 const FRAME_SIZE = 96;
@@ -1150,7 +1151,11 @@ function main(): void {
   mkdirSync(outDir, { recursive: true });
 
   for (const charId of [0, 1, 2, 3, 4, 5] as CharacterId[]) {
-    generateCharacterSheet(charId, outDir);
+    if (charId === 0) {
+      generateForgeSheet(outDir);
+    } else {
+      generateCharacterSheet(charId, outDir);
+    }
   }
   generateEffectsSheet(outDir);
   generateSampleQrPng(publicDir);

@@ -24,7 +24,7 @@ import {
 } from './scanner.ts';
 import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
 import type { VerifiedChallengeCard } from './serverFighterSource.ts';
-import { loadCharacterSprite, loadEffects } from './sprites.ts';
+import { getSheetRenderScale, loadCharacterSprite, loadEffects } from './sprites.ts';
 import { TouchInput } from './touch.ts';
 
 type ViewId = 'home' | 'scan' | 'battle';
@@ -41,6 +41,7 @@ function drawFighterThumb(canvas: HTMLCanvasElement, fighter: Fighter, scale: nu
     const act = sheet.meta.actions.idle;
     const rect = act?.frames[0];
     if (!act || !rect) return;
+    const effScale = scale * (getSheetRenderScale(sheet.meta) / 1.2);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
@@ -49,10 +50,10 @@ function drawFighterThumb(canvas: HTMLCanvasElement, fighter: Fighter, scale: nu
       rect.y,
       rect.w,
       rect.h,
-      canvas.width / 2 - act.anchor[0] * scale,
-      canvas.height - 12 - act.anchor[1] * scale,
-      rect.w * scale,
-      rect.h * scale,
+      canvas.width / 2 - act.anchor[0] * effScale,
+      canvas.height - 12 - act.anchor[1] * effScale,
+      rect.w * effScale,
+      rect.h * effScale,
     );
   });
 }
