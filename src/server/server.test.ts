@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { Firestore } from '@google-cloud/firestore';
 import { describe, expect, it } from 'vitest';
-import { generateFighter, qrHash } from '../gen/generate.ts';
+import { generateFighter, qrHash, SAMPLE_QR_HASH } from '../gen/generate.ts';
 import { cpuInput, createMatch, MAX_TICKS, step, TICKS_PER_SECOND } from '../sim/index.ts';
 import type { Input } from '../sim/index.ts';
 import { ServerFighterSource } from '../client/serverFighterSource.ts';
@@ -392,6 +392,20 @@ describe('M4 HTTP API & replay settlement', () => {
       code: 'transfer_already_redeemed',
       status: 409,
     });
+  });
+
+  it('returns isNew=true on first free sample QR scan and isNew=false on repeat via ServerFighterSource', async () => {
+    const src = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.11.0.1'));
+
+    const first = await src.scan(SAMPLE_QR_HASH);
+    expect(first.isNew).toBe(true);
+    expect(first.charged).toBe(false);
+    expect(first.balance).toBe(5);
+
+    const repeat = await src.scan(SAMPLE_QR_HASH);
+    expect(repeat.isNew).toBe(false);
+    expect(repeat.charged).toBe(false);
+    expect(repeat.balance).toBe(5);
   });
 
   it('upgrades legacy (69b073a) MemoryStore accounts without rescan_grants: free rescan after delete, paid rescan after transfer, ledger never overwritten', async () => {

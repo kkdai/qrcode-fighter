@@ -208,12 +208,13 @@ export class ServerFighterSource implements FighterSource {
     const data = (await res.json()) as {
       fighter: OwnedFighter;
       charged: boolean;
+      isNew?: boolean;
       balance: number;
     };
     this.cachedBalance = data.balance;
     return {
       fighter: data.fighter,
-      isNew: data.charged,
+      isNew: typeof data.isNew === 'boolean' ? data.isNew : data.charged,
       charged: data.charged,
       balance: data.balance,
     };

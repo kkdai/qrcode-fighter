@@ -983,7 +983,11 @@ async function main(): Promise<void> {
 
     if (activeView === 'battle' && matchState !== null) {
       tickHitFx(hitFx);
-      renderMatch(ctx, matchState, assets, hitFx);
+      const touchVisible = getComputedStyle(touchControlsEl).display !== 'none';
+      renderMatch(ctx, matchState, assets, hitFx, {
+        canvasCssWidth: canvas.clientWidth || 800,
+        touchControlsVisible: touchVisible,
+      });
     }
 
     requestAnimationFrame(loop);

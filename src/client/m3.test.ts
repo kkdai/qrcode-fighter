@@ -14,7 +14,7 @@ import {
 } from './fighterSource.ts';
 import type { StorageLike } from './fighterSource.ts';
 import { classifyQrPayload } from './qrRender.ts';
-import { MAX_BLOOD_DROPS, createHitFxState, recordHitFx } from './render.ts';
+import { MAX_BLOOD_DROPS, computeHudLayout, createHitFxState, recordHitFx } from './render.ts';
 import { loadFeedbackSettings, saveFeedbackSettings } from './settings.ts';
 import {
   CameraQrScanner,
@@ -598,5 +598,30 @@ describe('QR image decode -> Fighter end-to-end', () => {
       sfx: true,
       bloodFx: true,
     });
+  });
+
+  it('scales HUD fonts for narrow portrait canvases and hides canvas move list only when compact && touchControlsVisible', () => {
+    // Mobile portrait 390px (canvas ~374px wide, touch controls visible) -> compact, hide move list
+    const portrait = computeHudLayout({ canvasCssWidth: 374, touchControlsVisible: true });
+    expect(portrait.compact).toBe(true);
+    expect(portrait.showSpecialList).toBe(false);
+    expect(portrait.nameFontPx * (374 / 800)).toBeGreaterThanOrEqual(10.5);
+    expect(portrait.hpFontPx * (374 / 800)).toBeGreaterThanOrEqual(10);
+    expect(portrait.timerFontPx * (374 / 800)).toBeGreaterThanOrEqual(13);
+
+    // Narrow canvas without touch controls -> compact, still shows move list
+    const narrowNoTouch = computeHudLayout({ canvasCssWidth: 374, touchControlsVisible: false });
+    expect(narrowNoTouch.compact).toBe(true);
+    expect(narrowNoTouch.showSpecialList).toBe(true);
+
+    // Mobile landscape 844x390 (canvas ~693px wide, touch controls visible) -> wide, matches main
+    const landscape = computeHudLayout({ canvasCssWidth: 693, touchControlsVisible: true });
+    expect(landscape.compact).toBe(false);
+    expect(landscape.showSpecialList).toBe(true);
+
+    // Desktop 1280px (canvas 800px wide, touch controls present) -> wide, matches main
+    const desktop = computeHudLayout({ canvasCssWidth: 800, touchControlsVisible: true });
+    expect(desktop.compact).toBe(false);
+    expect(desktop.showSpecialList).toBe(true);
   });
 });

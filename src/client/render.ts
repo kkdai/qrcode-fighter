@@ -780,11 +780,55 @@ function drawHitFx(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
   }
 }
 
+export type HudOptions = {
+  /** Rendered CSS width of the 800x450 canvas in pixels (defaults to 800). */
+  canvasCssWidth?: number;
+  /** True when on-screen touch controls (with special buttons) are visible. */
+  touchControlsVisible?: boolean;
+};
+
+export type HudLayout = {
+  compact: boolean;
+  showSpecialList: boolean;
+  nameFontPx: number;
+  hpFontPx: number;
+  timerFontPx: number;
+};
+
+export function computeHudLayout(options?: HudOptions): HudLayout {
+  const cssW = options?.canvasCssWidth ?? CANVAS_W;
+  const touchVisible = options?.touchControlsVisible ?? false;
+  const compact = cssW > 0 && cssW < 600;
+  // Hide redundant canvas move list only on narrow screens where touch controls are visible
+  const showSpecialList = !(compact && touchVisible);
+
+  if (!compact) {
+    return {
+      compact: false,
+      showSpecialList,
+      nameFontPx: 13,
+      hpFontPx: 13,
+      timerFontPx: 24,
+    };
+  }
+
+  const scale = Math.max(0.35, cssW / CANVAS_W);
+  return {
+    compact: true,
+    showSpecialList,
+    // Keep actual displayed CSS font >= ~10.5-11px at 390px width without overflowing 326px side plates
+    nameFontPx: Math.min(26, Math.max(20, Math.ceil(11 / scale))),
+    hpFontPx: Math.min(24, Math.max(19, Math.ceil(10.5 / scale))),
+    timerFontPx: Math.min(34, Math.max(28, Math.ceil(14 / scale))),
+  };
+}
+
 function drawSpecialCooldowns(
   ctx: CanvasRenderingContext2D,
   f: FighterState,
   xStart: number,
   alignRight: boolean,
+  yStart = 78,
 ): void {
   const cmds = ['防+前+攻', '防+上+攻', '防+下+攻'] as const;
   ctx.font = '11px system-ui, sans-serif';
@@ -795,73 +839,129 @@ function drawSpecialCooldowns(
     const cd = f.cooldowns[i]!;
     const cdText = cd > 0 ? `${(cd / TICKS_PER_SECOND).toFixed(1)}s` : 'OK';
     ctx.fillStyle = cd > 0 ? '#94a3b8' : '#fde047';
-    ctx.fillText(`${cmds[i]} ${sp.name} [${cdText}]`, xStart, 78 + i * 14);
+    ctx.fillText(`${cmds[i]} ${sp.name} [${cdText}]`, xStart, yStart + i * 14);
   }
 }
 
-function drawHud(ctx: CanvasRenderingContext2D, state: MatchState): void {
+function drawHpBar(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  ratio: number,
+  healthyColor: string,
+  alignRight: boolean,
+): void {
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(x, y, w, h);
+  const fillW = Math.round(w * ratio);
+  ctx.fillStyle = ratio > 0.25 ? healthyColor : '#ef4444';
+  ctx.fillRect(alignRight ? x + (w - fillW) : x, y, fillW, h);
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, y, w, h);
+}
+
+function drawTimerBox(
+  ctx: CanvasRenderingContext2D,
+  seconds: number,
+  boxW: number,
+  boxH: number,
+  boxY: number,
+  textY: number,
+  fontPx: number,
+): void {
+  const boxX = CANVAS_W / 2 - boxW / 2;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(boxX, boxY, boxW, boxH);
+  ctx.strokeStyle = '#64748b';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(boxX, boxY, boxW, boxH);
+  ctx.font = `bold ${fontPx}px monospace`;
+  ctx.fillStyle = seconds <= 10 ? '#f87171' : '#f8fafc';
+  ctx.textAlign = 'center';
+  ctx.fillText(String(seconds).padStart(2, '0'), CANVAS_W / 2, textY);
+}
+
+function drawHud(ctx: CanvasRenderingContext2D, state: MatchState, hudOptions?: HudOptions): void {
   const [fA, fB] = state.fighters;
   const charA = CHARACTERS[fA.characterId];
   const charB = CHARACTERS[fB.characterId];
+  const layout = computeHudLayout(hudOptions);
 
-  const barW = 300;
-  const barH = 20;
-  const barY = 20;
+  const barW = layout.compact ? 326 : 300;
+  const barH = layout.compact ? 22 : 20;
+  const barY = layout.compact ? 14 : 20;
+  const barLeftX = layout.compact ? 16 : 24;
+  const barRightX = CANVAS_W - barLeftX - barW;
 
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(24, barY, barW, barH);
-  const ratioA = fA.maxHp > 0 ? fA.hp / fA.maxHp : 0;
-  ctx.fillStyle = ratioA > 0.25 ? '#22c55e' : '#ef4444';
-  ctx.fillRect(24, barY, Math.round(barW * ratioA), barH);
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(24, barY, barW, barH);
+  drawHpBar(ctx, barLeftX, barY, barW, barH, fA.maxHp > 0 ? fA.hp / fA.maxHp : 0, '#22c55e', false);
+  drawHpBar(ctx, barRightX, barY, barW, barH, fB.maxHp > 0 ? fB.hp / fB.maxHp : 0, '#3b82f6', true);
 
-  // Semi-transparent dark backplates behind 1P & 2P name + special cooldowns so text stays crisp when zoomed in
-  const plateW = 246;
-  const plateH = 70;
-  const plateY = barY + barH + 4;
-  ctx.fillStyle = 'rgba(11, 16, 28, 0.72)';
-  ctx.fillRect(18, plateY, plateW, plateH);
-  ctx.fillRect(CANVAS_W - 18 - plateW, plateY, plateW, plateH);
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+  // Semi-transparent dark backplates behind 1P & 2P labels
+  const plateW = layout.compact ? barW : 246;
+  const plateH = layout.compact ? (layout.showSpecialList ? 104 : 60) : 70;
+  const plateY = barY + barH + (layout.compact ? 5 : 4);
+  const plateLeftX = layout.compact ? barLeftX : 18;
+  const plateRightX = CANVAS_W - plateLeftX - plateW;
+
+  ctx.fillStyle = layout.compact ? 'rgba(11, 16, 28, 0.78)' : 'rgba(11, 16, 28, 0.72)';
+  ctx.fillRect(plateLeftX, plateY, plateW, plateH);
+  ctx.fillRect(plateRightX, plateY, plateW, plateH);
+  ctx.strokeStyle = layout.compact ? 'rgba(148, 163, 184, 0.28)' : 'rgba(148, 163, 184, 0.22)';
   ctx.lineWidth = 1;
-  ctx.strokeRect(18.5, plateY + 0.5, plateW - 1, plateH - 1);
-  ctx.strokeRect(CANVAS_W - 18 - plateW + 0.5, plateY + 0.5, plateW - 1, plateH - 1);
+  ctx.strokeRect(plateLeftX + 0.5, plateY + 0.5, plateW - 1, plateH - 1);
+  ctx.strokeRect(plateRightX + 0.5, plateY + 0.5, plateW - 1, plateH - 1);
 
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  ctx.fillStyle = '#f8fafc';
-  ctx.textAlign = 'left';
-  ctx.fillText(`1P ${charA.name} Lv.${fA.level} (${fA.hp}/${fA.maxHp})`, 24, barY + 38);
-  drawSpecialCooldowns(ctx, fA, 24, false);
+  if (layout.compact) {
+    const maxTextW = barW - 16;
+    const line1Y = plateY + 26;
+    const line2Y = plateY + 52;
 
-  const rightBarX = CANVAS_W - 24 - barW;
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(rightBarX, barY, barW, barH);
-  const ratioB = fB.maxHp > 0 ? fB.hp / fB.maxHp : 0;
-  const fillB = Math.round(barW * ratioB);
-  ctx.fillStyle = ratioB > 0.25 ? '#3b82f6' : '#ef4444';
-  ctx.fillRect(rightBarX + (barW - fillB), barY, fillB, barH);
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(rightBarX, barY, barW, barH);
+    ctx.font = `bold ${layout.nameFontPx}px system-ui, sans-serif`;
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.fillText(`1P ${charA.name}`, plateLeftX + 8, line1Y, maxTextW);
+    ctx.textAlign = 'right';
+    ctx.fillText(`2P ${charB.name}`, plateRightX + plateW - 8, line1Y, maxTextW);
 
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  ctx.fillStyle = '#f8fafc';
-  ctx.textAlign = 'right';
-  ctx.fillText(`2P ${charB.name} Lv.${fB.level} (${fB.hp}/${fB.maxHp})`, CANVAS_W - 24, barY + 38);
-  drawSpecialCooldowns(ctx, fB, CANVAS_W - 24, true);
+    ctx.font = `bold ${layout.hpFontPx}px system-ui, sans-serif`;
+    ctx.fillStyle = '#cbd5e1';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Lv.${fA.level} (${fA.hp}/${fA.maxHp})`, plateLeftX + 8, line2Y, maxTextW);
+    ctx.textAlign = 'right';
+    ctx.fillText(`Lv.${fB.level} (${fB.hp}/${fB.maxHp})`, plateRightX + plateW - 8, line2Y, maxTextW);
+
+    if (layout.showSpecialList) {
+      drawSpecialCooldowns(ctx, fA, plateLeftX + 8, false, plateY + 70);
+      drawSpecialCooldowns(ctx, fB, plateRightX + plateW - 8, true, plateY + 70);
+    }
+  } else {
+    ctx.font = `bold ${layout.nameFontPx}px system-ui, sans-serif`;
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.fillText(`1P ${charA.name} Lv.${fA.level} (${fA.hp}/${fA.maxHp})`, 24, barY + 38);
+    drawSpecialCooldowns(ctx, fA, 24, false);
+
+    ctx.font = `bold ${layout.nameFontPx}px system-ui, sans-serif`;
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'right';
+    ctx.fillText(`2P ${charB.name} Lv.${fB.level} (${fB.hp}/${fB.maxHp})`, CANVAS_W - 24, barY + 38);
+    drawSpecialCooldowns(ctx, fB, CANVAS_W - 24, true);
+  }
 
   const remainingTicks = Math.max(0, MAX_TICKS - state.tick);
   const seconds = Math.ceil(remainingTicks / TICKS_PER_SECOND);
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(CANVAS_W / 2 - 34, 14, 68, 40);
-  ctx.strokeStyle = '#64748b';
-  ctx.strokeRect(CANVAS_W / 2 - 34, 14, 68, 40);
-  ctx.font = 'bold 24px monospace';
-  ctx.fillStyle = seconds <= 10 ? '#f87171' : '#f8fafc';
-  ctx.textAlign = 'center';
-  ctx.fillText(String(seconds).padStart(2, '0'), CANVAS_W / 2, 42);
+  drawTimerBox(
+    ctx,
+    seconds,
+    layout.compact ? 84 : 68,
+    layout.compact ? 48 : 40,
+    layout.compact ? 10 : 14,
+    layout.compact ? 44 : 42,
+    layout.timerFontPx,
+  );
 
   if (state.winner !== null) {
     ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
@@ -928,6 +1028,7 @@ export function renderMatch(
   state: MatchState,
   assets: RenderAssets,
   fx?: HitFxState,
+  hudOptions?: HudOptions,
 ): void {
   if (fx) {
     updateCamera(fx, state);
@@ -998,5 +1099,5 @@ export function renderMatch(
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
   }
 
-  drawHud(ctx, state);
+  drawHud(ctx, state, hudOptions);
 }

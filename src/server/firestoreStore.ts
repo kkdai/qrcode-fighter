@@ -181,6 +181,7 @@ export class FirestoreStore implements Store {
   }): Promise<{
     fighter: OwnedFighter;
     charged: boolean;
+    isNew: boolean;
     balance: number;
   }> {
     const dateStr = taipeiDateString(params.nowMs);
@@ -226,7 +227,7 @@ export class FirestoreStore implements Store {
         if (!dailySnap.exists) {
           tx.set(playerRef, { balanceCache: balance }, { merge: true });
         }
-        return { fighter: existing, charged: false, balance };
+        return { fighter: existing, charged: false, isNew: false, balance };
       }
 
       if (fighterCount >= MAX_COLLECTION_SIZE) {
@@ -296,7 +297,7 @@ export class FirestoreStore implements Store {
         { merge: true },
       );
 
-      return { fighter: owned, charged, balance };
+      return { fighter: owned, charged, isNew: true, balance };
     });
   }
 

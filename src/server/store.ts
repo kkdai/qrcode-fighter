@@ -127,6 +127,7 @@ export interface Store {
   }): Promise<{
     fighter: OwnedFighter;
     charged: boolean;
+    isNew: boolean;
     balance: number;
   }>;
 

@@ -40,7 +40,9 @@ export function defineStoreContractTests(
       );
 
       const chargedCount = results.filter((r) => r.charged).length;
+      const newCount = results.filter((r) => r.isNew).length;
       expect(chargedCount).toBe(1);
+      expect(newCount).toBe(1);
 
       const me = await store.getMe(playerId, now);
       expect(me.balance).toBe(4); // 5 signup - 1 consume
@@ -87,7 +89,7 @@ export function defineStoreContractTests(
       expect(me.balance).toBe(await store.getLedgerSum(playerId));
       expect(me.fighters).toHaveLength(5);
 
-      // Sample QR must be free even when balance is 0, while another random QR still fails 402
+      // Sample QR must be free even when balance is 0, with isNew=true on first scan and isNew=false on repeat
       const sampleRes = await store.scanQr({
         playerId,
         qrHash: SAMPLE_QR_HASH,
@@ -95,9 +97,21 @@ export function defineStoreContractTests(
         generatedFighter: generateFighter(SAMPLE_QR_HASH, TEST_SECRET),
         nowMs: now,
       });
+      expect(sampleRes.isNew).toBe(true);
       expect(sampleRes.charged).toBe(false);
       expect(sampleRes.balance).toBe(0);
       expect(await store.getLedgerSum(playerId)).toBe(0);
+
+      const sampleRepeat = await store.scanQr({
+        playerId,
+        qrHash: SAMPLE_QR_HASH,
+        fighterId: `f_${SAMPLE_QR_HASH.slice(0, 16)}`,
+        generatedFighter: generateFighter(SAMPLE_QR_HASH, TEST_SECRET),
+        nowMs: now,
+      });
+      expect(sampleRepeat.isNew).toBe(false);
+      expect(sampleRepeat.charged).toBe(false);
+      expect(sampleRepeat.balance).toBe(0);
 
       const nonSampleHash = qrHash(`non-sample-at-zero-${playerId}`);
       await expect(
@@ -143,7 +157,7 @@ export function defineStoreContractTests(
       }
       expect((await store.getMe(playerId, day1)).balance).toBe(0);
 
-      // Delete first fighter and rescan same QR -> NOT charged (balance stays 0), back to Lv.1
+      // Delete first fighter and rescan same QR -> NOT charged (balance stays 0), isNew=true, back to Lv.1
       expect(await store.deleteFighter(playerId, firstId)).toBe(true);
       const rescan = await store.scanQr({
         playerId,
@@ -152,6 +166,7 @@ export function defineStoreContractTests(
         generatedFighter: generateFighter(firstHash, TEST_SECRET),
         nowMs: day1,
       });
+      expect(rescan.isNew).toBe(true);
       expect(rescan.charged).toBe(false);
       expect(rescan.balance).toBe(0);
       expect(rescan.fighter.level).toBe(1);

@@ -183,6 +183,7 @@ export class MemoryStore implements Store {
   }): Promise<{
     fighter: OwnedFighter;
     charged: boolean;
+    isNew: boolean;
     balance: number;
   }> {
     return this.withLock(`player:${params.playerId}`, () => {
@@ -192,7 +193,7 @@ export class MemoryStore implements Store {
       // Already owned -> return existing, no charge
       const existing = list.find((f) => f.qrHash === params.qrHash);
       if (existing) {
-        return { fighter: cloneFighter(existing), charged: false, balance };
+        return { fighter: cloneFighter(existing), charged: false, isNew: false, balance };
       }
 
       if (list.length >= MAX_COLLECTION_SIZE) {
@@ -251,7 +252,7 @@ export class MemoryStore implements Store {
       const p = this.players.get(params.playerId);
       if (p) p.fighterCount = list.length;
 
-      return { fighter: cloneFighter(owned), charged, balance };
+      return { fighter: cloneFighter(owned), charged, isNew: true, balance };
     });
   }
 
