@@ -3,7 +3,6 @@ import { statsAtLevel, xpToNext } from '../gen/growth.ts';
 import { CHARACTERS, GROWTHS, MAX_LEVEL } from '../gen/registry.ts';
 import type { Fighter, OwnedFighter } from '../gen/types.ts';
 import {
-  TICKS_PER_SECOND,
   cpuInput,
   createMatch,
   getSpecial,
@@ -12,6 +11,12 @@ import {
 import type { Input, MatchState } from '../sim/index.ts';
 import { SoundEngine, playBattleAudio } from './audio.ts';
 import type { BattleOutcome, FighterSource } from './fighterSource.ts';
+import {
+  CombatClock,
+  IMPACT_PROFILES,
+  computeHitstopMs,
+  deriveImpactEvents,
+} from './impact.ts';
 import { KeyboardInput } from './input.ts';
 import type { GameMode } from './input.ts';
 import { CURVE_SHORT_LABELS, KIND_LABELS } from './labels.ts';
@@ -26,13 +31,13 @@ import {
 import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
 import type { VerifiedChallengeCard } from './serverFighterSource.ts';
 import { loadFeedbackSettings, saveFeedbackSettings } from './settings.ts';
+import { runMatchSettlement } from './settlement.ts';
 import { getSheetRenderScale, loadCharacterSprite, loadEffects } from './sprites.ts';
 import { TouchInput } from './touch.ts';
 
 type ViewId = 'home' | 'scan' | 'battle';
 type LevelRule = 'free' | 'fair';
 
-const FIXED_DT_MS = 1000 / TICKS_PER_SECOND;
 const MAX_FRAME_DT_MS = 100;
 
 function drawFighterThumb(canvas: HTMLCanvasElement, fighter: Fighter, scale: number): void {
@@ -208,6 +213,15 @@ async function main(): Promise<void> {
   let matchState: MatchState | null = null;
   let hitFx: HitFxState = createHitFxState();
   const feedbackSettings: FeedbackSettings = loadFeedbackSettings();
+  const reducedMotionQuery =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+  const effectiveFeedbackSettings = (): FeedbackSettings => ({
+    ...feedbackSettings,
+    reducedMotion: !feedbackSettings.screenShake || Boolean(reducedMotionQuery?.matches),
+  });
+  const combatClock = new CombatClock();
   const sound = new SoundEngine();
   sound.setEnabled(feedbackSettings.sfx ?? true);
   optSfx.checked = feedbackSettings.sfx ?? true;
@@ -234,6 +248,8 @@ async function main(): Promise<void> {
   let qrExportFilename = 'qrcode-fighter.png';
   let recordedInputs: Input[] = [];
   let settledThisMatch = false;
+  let pendingSettlementReveal = false;
+  let matchGeneration = 0;
   let matchSeed = 1;
   let lastFailedAction: (() => Promise<void>) | null = null;
   let homeNoticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -362,8 +378,15 @@ async function main(): Promise<void> {
       stopCamera();
     }
     if (next !== 'battle') {
+      if (combatClock.isKoActive()) {
+        combatClock.skipKo(true);
+        pendingSettlementReveal = false;
+        settlementPanel.classList.remove('visible');
+      }
       setInBattleClass(false);
       sound.suspend();
+    } else if (matchState !== null) {
+      setInBattleClass(true);
     }
     activeView = next;
     for (const id of ['home', 'scan', 'battle'] as ViewId[]) {
@@ -604,8 +627,11 @@ async function main(): Promise<void> {
     activeP1Id = p1.id;
     activeServerMatchId = null;
     activeChallengeCard = challengeCard;
+    matchGeneration += 1;
+    combatClock.reset();
     recordedInputs = [];
     settledThisMatch = false;
+    pendingSettlementReveal = false;
     settlementPanel.classList.remove('visible');
     battleSetupMsg.textContent = '';
     keyboard.clear();
@@ -677,7 +703,13 @@ async function main(): Promise<void> {
   async function settleBattleIfNeeded(state: MatchState): Promise<void> {
     if (settledThisMatch || state.winner === null) return;
     settledThisMatch = true;
-    settlementPanel.classList.add('visible');
+
+    if (combatClock.isBannerReady(state)) {
+      settlementPanel.classList.add('visible');
+      pendingSettlementReveal = false;
+    } else {
+      pendingSettlementReveal = true;
+    }
 
     const charA = CHARACTERS[state.fighters[0].characterId];
     const charB = CHARACTERS[state.fighters[1].characterId];
@@ -687,67 +719,66 @@ async function main(): Promise<void> {
         : state.winner === 1
           ? `2P ${charB.name} 獲勝！`
           : '平手！';
-
-    if (activeMode !== 'cpu' || !activeP1Id) {
-      settlementTitle.textContent = winnerText;
-      settlementDetail.textContent = '本機雙人對戰不計算經驗值。';
-      return;
-    }
-
     const outcome: BattleOutcome =
       state.winner === 0 ? 'win' : state.winner === 1 ? 'loss' : 'draw';
     const outcomeLabel = outcome === 'win' ? '勝利' : outcome === 'loss' ? '敗北' : '平手';
 
-    let tooEarlyRetries = 0;
-    const submitSettlement = async (): Promise<void> => {
-      try {
-        const res =
-          serverSource && activeServerMatchId
-            ? await serverSource.submitCpuMatchResult(activeServerMatchId, recordedInputs)
-            : await source.recordBattleResult(activeP1Id!, outcome);
-
-        clearNetworkError();
-        await refreshCollection();
-        settlementTitle.textContent = '';
-        const expSpan = document.createElement('span');
-        expSpan.style.whiteSpace = 'nowrap';
-        if (outcome === 'draw') {
-          settlementTitle.append('平手！');
-          expSpan.textContent = `獲得 +${res.gainedXp} EXP`;
-        } else {
-          settlementTitle.append(`${winnerText} `);
-          expSpan.textContent = `（${outcomeLabel} +${res.gainedXp} EXP）`;
-        }
-        settlementTitle.append(expSpan);
-        if (res.newLevel > res.oldLevel) {
-          settlementDetail.textContent =
-            `升級！Lv.${res.oldLevel} → Lv.${res.newLevel} ｜ ` +
-            `HP ${res.oldStats.hp}→${res.newStats.hp}、` +
-            `ATK ${res.oldStats.atk}→${res.newStats.atk}、` +
-            `DEF ${res.oldStats.def}→${res.newStats.def}`;
-        } else if (res.newLevel >= MAX_LEVEL) {
-          settlementDetail.textContent = `已達最高等級 Lv.${MAX_LEVEL}。`;
-        } else {
-          settlementDetail.textContent = `目前 Lv.${res.newLevel}（EXP ${res.fighter.xp} / ${xpToNext(res.newLevel)}）`;
-        }
-      } catch (err) {
-        if (err instanceof ApiClientError && err.status === 425 && tooEarlyRetries < 2) {
-          tooEarlyRetries += 1;
-          settlementTitle.textContent = winnerText;
+    await runMatchSettlement(
+      {
+        gen: matchGeneration,
+        mode: activeMode,
+        p1Id: activeP1Id,
+        serverMatchId: serverSource ? activeServerMatchId : null,
+        recordedInputs: [...recordedInputs],
+        outcome,
+        winnerText,
+        outcomeLabel,
+      },
+      {
+        isCurrentMatch: (gen) => gen === matchGeneration,
+        submitServer: (matchId, inputs) => serverSource!.submitCpuMatchResult(matchId, inputs),
+        submitLocal: (p1Id, out) => source.recordBattleResult(p1Id, out),
+        refreshCollection,
+        clearNetworkError,
+        showNetworkError,
+        onPvpUi: (snap) => {
+          settlementTitle.textContent = snap.winnerText;
+          settlementDetail.textContent = '本機雙人對戰不計算經驗值。';
+        },
+        onRetryingUi: (snap) => {
+          settlementTitle.textContent = snap.winnerText;
           settlementDetail.textContent = '正在同步結算時間，稍後自動重試…';
-          setTimeout(() => {
-            void submitSettlement();
-          }, 1500);
-          return;
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        settlementTitle.textContent = winnerText;
-        settlementDetail.textContent = `經驗結算失敗：${msg}`;
-        showNetworkError(`結算連線失敗：${msg}`, submitSettlement, err);
-      }
-    };
-
-    await submitSettlement();
+        },
+        onErrorUi: (msg, snap) => {
+          settlementTitle.textContent = snap.winnerText;
+          settlementDetail.textContent = `經驗結算失敗：${msg}`;
+        },
+        onSuccessUi: (res, snap) => {
+          settlementTitle.textContent = '';
+          const expSpan = document.createElement('span');
+          expSpan.style.whiteSpace = 'nowrap';
+          if (snap.outcome === 'draw') {
+            settlementTitle.append('平手！');
+            expSpan.textContent = `獲得 +${res.gainedXp} EXP`;
+          } else {
+            settlementTitle.append(`${snap.winnerText} `);
+            expSpan.textContent = `（${snap.outcomeLabel} +${res.gainedXp} EXP）`;
+          }
+          settlementTitle.append(expSpan);
+          if (res.newLevel > res.oldLevel) {
+            settlementDetail.textContent =
+              `升級！Lv.${res.oldLevel} → Lv.${res.newLevel} ｜ ` +
+              `HP ${res.oldStats.hp}→${res.newStats.hp}、` +
+              `ATK ${res.oldStats.atk}→${res.newStats.atk}、` +
+              `DEF ${res.oldStats.def}→${res.newStats.def}`;
+          } else if (res.newLevel >= MAX_LEVEL) {
+            settlementDetail.textContent = `已達最高等級 Lv.${MAX_LEVEL}。`;
+          } else {
+            settlementDetail.textContent = `目前 Lv.${res.newLevel}（EXP ${res.fighter.xp} / ${xpToNext(res.newLevel)}）`;
+          }
+        },
+      },
+    );
   }
 
   // Wire events
@@ -887,10 +918,30 @@ async function main(): Promise<void> {
   });
 
   btnExitBattle.addEventListener('click', () => {
+    matchGeneration += 1;
+    combatClock.reset();
+    pendingSettlementReveal = false;
+    settlementPanel.classList.remove('visible');
     matchState = null;
     arenaWrap.style.display = 'none';
     setInBattleClass(false);
     sound.suspend();
+  });
+
+  // Allow skipping KO finish slowmo after 500ms lockout by tapping canvas, touch Attack, or fresh Attack keydown
+  const trySkipKo = (): void => {
+    if (activeView === 'battle' && matchState !== null && combatClock.isKoActive()) {
+      combatClock.skipKo();
+    }
+  };
+  canvas.addEventListener('pointerdown', trySkipKo);
+  touchControlsEl
+    .querySelector<HTMLElement>('[data-touch-btn="attack"]')
+    ?.addEventListener('pointerdown', trySkipKo);
+  window.addEventListener('keydown', (e) => {
+    if (!e.repeat && (e.code === 'KeyJ' || e.code === 'KeyF')) {
+      trySkipKo();
+    }
   });
 
   btnStartCam.addEventListener('click', async () => {
@@ -973,6 +1024,10 @@ async function main(): Promise<void> {
   btnStartMatch.addEventListener('click', () => void startBattle(null));
   btnRematch.addEventListener('click', () => void startBattle(activeChallengeCard));
   btnBackHome.addEventListener('click', () => {
+    matchGeneration += 1;
+    combatClock.reset();
+    pendingSettlementReveal = false;
+    settlementPanel.classList.remove('visible');
     matchState = null;
     arenaWrap.style.display = 'none';
     setInBattleClass(false);
@@ -982,53 +1037,86 @@ async function main(): Promise<void> {
   await refreshCollection();
 
   let lastTime = performance.now();
-  let accumulator = 0;
 
   const loop = (now: number): void => {
     const frameDt = Math.min(MAX_FRAME_DT_MS, Math.max(0, now - lastTime));
     lastTime = now;
-    accumulator += frameDt;
-
-    // Hitstop freezes sim sampling & rendering advancement for ~4 frames without altering replay inputs
-    if (hitFx.hitstopFrames > 0) {
-      hitFx.hitstopFrames -= 1;
-      accumulator = 0;
-    } else {
-      while (accumulator >= FIXED_DT_MS) {
-        if (activeView === 'battle' && matchState !== null) {
-          if (matchState.winner === null) {
-            const [kbA, kbB] = keyboard.readPlayerInputs(activeMode);
-            const inA = touch.readInput(
-              matchState.fighters[0].facing,
-              matchState.fighters[0],
-              kbA,
-            );
-            if (activeMode === 'cpu') {
-              recordedInputs.push(inA);
-            }
-            const inB = activeMode === 'cpu' ? cpuInput(matchState, 1) : kbB;
-            const prevState = matchState;
-            matchState = step(matchState, [inA, inB]);
-            recordHitFx(hitFx, prevState, matchState, feedbackSettings);
-            playBattleAudio(sound, prevState, matchState);
-            if (matchState.winner !== null) {
-              void settleBattleIfNeeded(matchState);
-            }
-          } else {
-            matchState = step(matchState, [0, 0]);
-          }
-          touch.updateSpecialLabels(matchState.fighters[0]);
-        }
-        accumulator -= FIXED_DT_MS;
-      }
-    }
 
     if (activeView === 'battle' && matchState !== null) {
-      tickHitFx(hitFx);
+      const plan = combatClock.advance(frameDt);
+      const effSettings = effectiveFeedbackSettings();
+
+      for (let s = 0; s < plan.simSteps; s += 1) {
+        if (matchState.winner === null) {
+          const [kbA, kbB] = keyboard.readPlayerInputs(activeMode, matchState.fighters);
+          const inA = touch.readInput(
+            matchState.fighters[0].facing,
+            matchState.fighters[0],
+            kbA,
+          );
+          if (activeMode === 'cpu') {
+            recordedInputs.push(inA);
+          }
+          const inB = activeMode === 'cpu' ? cpuInput(matchState, 1) : kbB;
+          const prevState = matchState;
+          matchState = step(matchState, [inA, inB]);
+
+          const events = deriveImpactEvents(prevState, matchState);
+          const hitstopMs = computeHitstopMs(events);
+
+          if (matchState.winner !== null && matchState.endReason === 'ko') {
+            const loser =
+              matchState.winner === 0
+                ? 1
+                : matchState.winner === 1
+                  ? 0
+                  : matchState.fighters[0].hp <= 0
+                    ? 0
+                    : 1;
+            combatClock.triggerKoSequence(
+              loser,
+              Math.max(hitstopMs, IMPACT_PROFILES.ko.hitstopMs),
+            );
+          } else if (hitstopMs > 0) {
+            combatClock.triggerHitstop(hitstopMs);
+          }
+
+          recordHitFx(hitFx, prevState, matchState, effSettings, events);
+          playBattleAudio(sound, prevState, matchState, events);
+
+          if (matchState.winner !== null) {
+            void settleBattleIfNeeded(matchState);
+          }
+
+          touch.updateSpecialLabels(matchState.fighters[0]);
+
+          // Freeze immediately on impact frame so hitstop starts cleanly
+          if (hitstopMs > 0) break;
+        } else {
+          matchState = step(matchState, [0, 0]);
+          touch.updateSpecialLabels(matchState.fighters[0]);
+        }
+      }
+
+      for (let f = 0; f < plan.fxSteps; f += 1) {
+        tickHitFx(hitFx);
+      }
+
+      const bannerReady = combatClock.isBannerReady(matchState);
+      if (pendingSettlementReveal && bannerReady) {
+        pendingSettlementReveal = false;
+        settlementPanel.classList.add('visible');
+      }
+
+      hitFx.koZoomWeight = plan.koZoomWeight;
+      hitFx.koLoser = plan.koLoser;
+      hitFx.reducedMotion = Boolean(effSettings.reducedMotion);
+
       const touchVisible = getComputedStyle(touchControlsEl).display !== 'none';
       renderMatch(ctx, matchState, assets, hitFx, {
         canvasCssWidth: canvas.clientWidth || 800,
         touchControlsVisible: touchVisible,
+        showWinnerBanner: bannerReady,
       });
     }
 

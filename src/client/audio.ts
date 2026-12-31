@@ -1,7 +1,10 @@
 import type { MatchState } from '../sim/index.ts';
+import { deriveImpactEvents } from './impact.ts';
+import type { ImpactEvent } from './impact.ts';
 
 export type SoundEffect =
   | 'lightHit'
+  | 'mediumHit'
   | 'heavyHit'
   | 'knockdown'
   | 'block'
@@ -16,6 +19,9 @@ type WebkitWindow = Window & {
   webkitAudioContext?: typeof AudioContext;
 };
 
+const VARIATION_PITCH_OFFSETS = [-0.07, -0.035, 0, 0.035, 0.07] as const;
+const VARIATION_GAIN_OFFSETS = [-0.12, -0.05, 0.02, 0.08, 0.13] as const;
+
 /**
  * Zero-asset procedural Web Audio synthesizer for arcade combat SFX.
  * Uses a DynamicsCompressorNode limiter to prevent clipping when multiple hits overlap.
@@ -26,7 +32,8 @@ export class SoundEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private enabled = true;
   private activeVoices = 0;
-  private readonly maxVoices = 12;
+  private readonly maxVoices = 16;
+  private readonly lastVariation = new Map<SoundEffect, number>();
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -70,7 +77,7 @@ export class SoundEngine {
   }
 
   private createNoiseBuffer(ctx: AudioContext): AudioBuffer {
-    const length = Math.floor(ctx.sampleRate * 0.35);
+    const length = Math.floor(ctx.sampleRate * 1.1);
     const buf = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < length; i += 1) {
@@ -108,8 +115,24 @@ export class SoundEngine {
     }
   }
 
-  private jitter(): number {
-    return 0.94 + Math.random() * 0.12;
+  /**
+   * Picks pitch (±8%) and gain (±15%) variation, never repeating the same
+   * variation bucket on consecutive plays of the same sound effect.
+   */
+  private nextVariation(sfx: SoundEffect): { pitch: number; gain: number } {
+    const count = VARIATION_PITCH_OFFSETS.length;
+    const prev = this.lastVariation.get(sfx) ?? -1;
+    let bucket = Math.floor(Math.random() * count);
+    if (bucket === prev) {
+      bucket = (bucket + 1 + Math.floor(Math.random() * (count - 1))) % count;
+    }
+    this.lastVariation.set(sfx, bucket);
+    const pitchMicro = (Math.random() * 2 - 1) * 0.01;
+    const gainMicro = (Math.random() * 2 - 1) * 0.02;
+    return {
+      pitch: Math.max(0.92, Math.min(1.08, 1 + VARIATION_PITCH_OFFSETS[bucket]! + pitchMicro)),
+      gain: Math.max(0.85, Math.min(1.15, 1 + VARIATION_GAIN_OFFSETS[bucket]! + gainMicro)),
+    };
   }
 
   private playTone(
@@ -120,6 +143,7 @@ export class SoundEngine {
     durationSec: number,
     gainPeak: number,
     delaySec = 0,
+    attackSec = 0.005,
   ): void {
     if (!this.masterGain || this.activeVoices >= this.maxVoices) return;
     const now = ctx.currentTime + delaySec;
@@ -130,7 +154,7 @@ export class SoundEngine {
     osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + durationSec);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(gainPeak, now + 0.005);
+    gain.gain.linearRampToValueAtTime(gainPeak, now + attackSec);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
 
     osc.connect(gain);
@@ -142,7 +166,7 @@ export class SoundEngine {
       gain.disconnect();
     };
     osc.start(now);
-    osc.stop(now + durationSec + 0.01);
+    osc.stop(now + durationSec + 0.015);
   }
 
   private playNoise(
@@ -168,7 +192,7 @@ export class SoundEngine {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(gainPeak, now + 0.004);
+    gain.gain.linearRampToValueAtTime(gainPeak, now + 0.003);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
 
     src.connect(filter);
@@ -183,7 +207,7 @@ export class SoundEngine {
       gain.disconnect();
     };
     src.start(now);
-    src.stop(now + durationSec + 0.01);
+    src.stop(now + durationSec + 0.015);
   }
 
   play(sfx: SoundEffect): void {
@@ -194,44 +218,61 @@ export class SoundEngine {
       void ctx.resume().catch(() => {});
     }
 
-    const j = this.jitter();
+    const { pitch: p, gain: g } = this.nextVariation(sfx);
     switch (sfx) {
       case 'lightHit':
-        this.playNoise(ctx, 'bandpass', 1800 * j, 600 * j, 0.06, 0.55, 1.4);
-        this.playTone(ctx, 'triangle', 190 * j, 68 * j, 0.075, 0.65);
+        // Crisp high transient + short tight body thud
+        this.playNoise(ctx, 'bandpass', 2200 * p, 780 * p, 0.042, 0.48 * g, 1.6);
+        this.playTone(ctx, 'triangle', 215 * p, 82 * p, 0.068, 0.56 * g);
+        break;
+      case 'mediumHit':
+        // Snappy transient + fuller body thump + brief low-mid punch
+        this.playNoise(ctx, 'bandpass', 2000 * p, 520 * p, 0.068, 0.62 * g, 1.2);
+        this.playTone(ctx, 'triangle', 175 * p, 58 * p, 0.105, 0.66 * g);
+        this.playTone(ctx, 'sine', 120 * p, 46 * p, 0.11, 0.5 * g);
         break;
       case 'heavyHit':
-        this.playNoise(ctx, 'lowpass', 2400 * j, 280 * j, 0.14, 0.75, 0.9);
-        this.playTone(ctx, 'sawtooth', 150 * j, 42 * j, 0.16, 0.7);
-        this.playTone(ctx, 'triangle', 320 * j, 95 * j, 0.09, 0.4);
+        // Sharp crack transient + 120-220Hz phone-audible punch body + deep sub bass drop
+        this.playNoise(ctx, 'lowpass', 2600 * p, 360 * p, 0.125, 0.78 * g, 0.9);
+        this.playTone(ctx, 'triangle', 195 * p, 118 * p, 0.14, 0.68 * g);
+        this.playTone(ctx, 'sawtooth', 148 * p, 42 * p, 0.165, 0.62 * g);
+        this.playTone(ctx, 'sine', 98 * p, 34 * p, 0.2, 0.68 * g);
         break;
       case 'knockdown':
-        this.playNoise(ctx, 'lowpass', 1900 * j, 180 * j, 0.19, 0.8, 0.8);
-        this.playTone(ctx, 'sawtooth', 240 * j, 40 * j, 0.22, 0.75);
-        this.playTone(ctx, 'sine', 110 * j, 34 * j, 0.24, 0.65);
+        // Heavy layered crack + strong 120-200Hz body smash + long low boom
+        this.playNoise(ctx, 'lowpass', 2200 * p, 240 * p, 0.17, 0.82 * g, 0.85);
+        this.playTone(ctx, 'triangle', 180 * p, 105 * p, 0.2, 0.74 * g);
+        this.playTone(ctx, 'sawtooth', 155 * p, 36 * p, 0.22, 0.66 * g);
+        this.playTone(ctx, 'sine', 92 * p, 28 * p, 0.28, 0.74 * g);
         break;
       case 'block':
-        this.playTone(ctx, 'triangle', 540 * j, 420 * j, 0.085, 0.5);
-        this.playTone(ctx, 'square', 860 * j, 620 * j, 0.065, 0.25);
+        // Distinct woody/metallic guard clack (short, higher pitch, hollow)
+        this.playNoise(ctx, 'highpass', 1800 * p, 1200 * p, 0.025, 0.35 * g, 2.2);
+        this.playTone(ctx, 'triangle', 680 * p, 500 * p, 0.07, 0.52 * g);
+        this.playTone(ctx, 'square', 1120 * p, 780 * p, 0.05, 0.22 * g);
         break;
       case 'whiff':
-        this.playNoise(ctx, 'bandpass', 1200 * j, 340 * j, 0.065, 0.28, 2.0);
+        // Light airy whoosh — unmistakably distinct from hit & block
+        this.playNoise(ctx, 'bandpass', 1450 * p, 360 * p, 0.072, 0.26 * g, 2.4);
         break;
       case 'jump':
-        this.playTone(ctx, 'sine', 190 * j, 460 * j, 0.09, 0.35);
+        this.playTone(ctx, 'sine', 190 * p, 460 * p, 0.09, 0.35 * g);
         break;
       case 'land':
-        this.playTone(ctx, 'sine', 96 * j, 42 * j, 0.06, 0.38);
-        this.playNoise(ctx, 'lowpass', 420 * j, 120 * j, 0.05, 0.25, 0.7);
+        this.playTone(ctx, 'sine', 96 * p, 42 * p, 0.06, 0.38 * g);
+        this.playNoise(ctx, 'lowpass', 420 * p, 120 * p, 0.05, 0.24 * g, 0.7);
         break;
       case 'special':
-        this.playTone(ctx, 'sawtooth', 300 * j, 760 * j, 0.14, 0.38);
-        this.playTone(ctx, 'triangle', 520 * j, 980 * j, 0.12, 0.32, 0.04);
+        this.playTone(ctx, 'sawtooth', 300 * p, 760 * p, 0.14, 0.36 * g);
+        this.playTone(ctx, 'triangle', 520 * p, 980 * p, 0.12, 0.3 * g, 0.04);
         break;
       case 'ko':
-        this.playNoise(ctx, 'lowpass', 1600 * j, 120 * j, 0.32, 0.85, 0.7);
-        this.playTone(ctx, 'sawtooth', 220 * j, 44 * j, 0.34, 0.75);
-        this.playTone(ctx, 'square', 165 * j, 38 * j, 0.3, 0.45, 0.05);
+        // Massive KO impact + 120-220Hz phone-audible body + deep long slowmo rumble (~1.0s)
+        this.playNoise(ctx, 'lowpass', 2000 * p, 180 * p, 0.28, 0.88 * g, 0.75);
+        this.playTone(ctx, 'triangle', 190 * p, 115 * p, 0.28, 0.78 * g);
+        this.playTone(ctx, 'sawtooth', 165 * p, 38 * p, 0.32, 0.68 * g);
+        this.playTone(ctx, 'triangle', 142 * p, 96 * p, 0.92, 0.42 * g, 0.08, 0.03);
+        this.playTone(ctx, 'sine', 76 * p, 28 * p, 1.05, 0.74 * g, 0.06, 0.025);
         break;
       case 'matchStart':
         this.playTone(ctx, 'triangle', 440, 440, 0.11, 0.42, 0);
@@ -245,29 +286,40 @@ export function playBattleAudio(
   sound: SoundEngine,
   prev: MatchState,
   next: MatchState,
+  events?: readonly ImpactEvent[],
 ): void {
   if (!sound.isEnabled()) return;
 
+  const impacts = events ?? deriveImpactEvents(prev, next);
   let hitPlayed = false;
+
+  for (const ev of impacts) {
+    hitPlayed = true;
+    switch (ev.level) {
+      case 'ko':
+        sound.play('ko');
+        break;
+      case 'knockdown':
+        sound.play('knockdown');
+        break;
+      case 'heavy':
+        sound.play('heavyHit');
+        break;
+      case 'medium':
+        sound.play('mediumHit');
+        break;
+      case 'light':
+        sound.play('lightHit');
+        break;
+      case 'block':
+        sound.play('block');
+        break;
+    }
+  }
+
   for (const idx of [0, 1] as const) {
     const pF = prev.fighters[idx];
     const nF = next.fighters[idx];
-    const dmg = pF.hp - nF.hp;
-
-    if (dmg > 0) {
-      hitPlayed = true;
-      if (nF.action === 'ko' && pF.action !== 'ko') {
-        sound.play('ko');
-      } else if (nF.action === 'defend') {
-        sound.play('block');
-      } else if (nF.action === 'fall' && pF.action !== 'fall') {
-        sound.play('knockdown');
-      } else if (dmg >= 65) {
-        sound.play('heavyHit');
-      } else {
-        sound.play('lightHit');
-      }
-    }
 
     if (nF.action === 'special' && (pF.action !== 'special' || nF.attackSeq !== pF.attackSeq)) {
       sound.play('special');

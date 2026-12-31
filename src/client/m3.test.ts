@@ -363,7 +363,8 @@ describe('QR image decode -> Fighter end-to-end', () => {
 
     const fxOn = createHitFxState();
     recordHitFx(fxOn, prev, next, { screenShake: true, haptics: false });
-    expect(fxOn.hitstopFrames).toBe(4);
+    expect(fxOn.recoils[1].active).toBe(true);
+    expect(fxOn.bounces[0].active).toBe(true);
     expect(fxOn.flashTicks[1]).toBeGreaterThan(0);
     expect(fxOn.damageNumbers).toHaveLength(1);
     expect(fxOn.damageNumbers[0]!.value).toBe(40);
@@ -373,6 +374,7 @@ describe('QR image decode -> Fighter end-to-end', () => {
     const fxOff = createHitFxState();
     recordHitFx(fxOff, prev, next, { screenShake: false, haptics: false });
     expect(fxOff.shakeTicks).toBe(0);
+    expect(fxOff.recoils[1].active).toBe(true);
   });
 
   it('routes QR payloads by prefix (QRFC1: challenge, QRFM1: transfer, others scan)', () => {

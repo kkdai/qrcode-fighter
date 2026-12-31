@@ -1,4 +1,5 @@
 import {
+  ACTIONS,
   INPUT_ATTACK,
   INPUT_DEFEND,
   INPUT_DOWN,
@@ -67,8 +68,17 @@ export class TouchInput {
   private lastRunDir: -1 | 0 | 1 = 0;
   private runPulseQueue: Input[] = [];
   private pendingSpecial: { idx: 0 | 1 | 2; ttl: number } | null = null;
+  private latchedButtons: Input = 0;
+  private freshButtons: Input = 0;
+  private pendingRepressButtons: Input = 0;
   private lastEmittedInput: Input = 0;
   private specialBtns: Array<HTMLElement | null> = [null, null, null];
+
+  /** Latches a brief button press so inputs tapped during hitstop are delivered on the next sim tick. */
+  tapButton(bit: Input): void {
+    this.latchedButtons |= bit;
+    this.freshButtons |= bit;
+  }
 
   /** Updates joystick state from local (dx, dy) relative to stick center; also usable in tests. */
   setJoystickOffset(dx: number, dy: number, maxR: number): void {
@@ -168,6 +178,8 @@ export class TouchInput {
           // Ignore synthetic events
         }
         this.activeButtons.set(e.pointerId, { bit, el: btn });
+        this.latchedButtons |= bit;
+        this.freshButtons |= bit;
         btn.classList.add('pressed');
       });
 
@@ -226,6 +238,9 @@ export class TouchInput {
     this.lastRunDir = 0;
     this.runPulseQueue = [];
     this.pendingSpecial = null;
+    this.latchedButtons = 0;
+    this.freshButtons = 0;
+    this.pendingRepressButtons = 0;
     this.lastEmittedInput = 0;
     for (const entry of this.activeButtons.values()) {
       entry.el.classList.remove('pressed');
@@ -238,13 +253,42 @@ export class TouchInput {
   }
 
   readInput(facing: Facing = 1, fighter?: FighterState, externalHeldBits: Input = 0): Input {
-    let bits: Input = this.joystickBits | externalHeldBits;
+    let bits: Input = this.joystickBits | externalHeldBits | this.latchedButtons;
+    const fresh = this.freshButtons;
+    this.latchedButtons = 0;
+    this.freshButtons = 0;
     if (this.runPulseQueue.length > 0) {
       const pulse = this.runPulseQueue.shift()!;
       bits = (bits & ~(INPUT_LEFT | INPUT_RIGHT)) | pulse;
     }
     for (const entry of this.activeButtons.values()) {
       bits |= entry.bit;
+    }
+
+    const actionMask = INPUT_ATTACK | INPUT_JUMP | INPUT_DEFEND;
+    const prevBits = fighter ? fighter.prevInput : this.lastEmittedInput;
+    const spec = fighter ? ACTIONS[fighter.action] : null;
+    const inPreWindow = Boolean(
+      fighter && spec?.recoveryCancelTo && spec.activeRange && fighter.actionTick <= spec.activeRange[1],
+    );
+
+    if (inPreWindow && ((fresh | this.pendingRepressButtons) & INPUT_ATTACK) !== 0) {
+      this.pendingRepressButtons |= INPUT_ATTACK;
+      bits &= ~INPUT_ATTACK;
+    } else if (this.pendingRepressButtons !== 0) {
+      const stillHeld = this.pendingRepressButtons & prevBits & actionMask;
+      if (stillHeld !== 0) {
+        bits &= ~stillHeld;
+      } else {
+        bits |= this.pendingRepressButtons;
+        this.pendingRepressButtons = 0;
+      }
+    } else {
+      const needsGap = fresh & prevBits & actionMask;
+      if (needsGap !== 0) {
+        bits &= ~needsGap;
+        this.pendingRepressButtons = needsGap;
+      }
     }
 
     if (this.pendingSpecial !== null) {

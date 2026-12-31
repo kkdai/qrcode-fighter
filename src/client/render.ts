@@ -8,7 +8,15 @@ import {
   UNIT_PER_PX,
   getSpecial,
 } from '../sim/index.ts';
-import type { FighterState, MatchState } from '../sim/index.ts';
+import type { FighterState, MatchState, Side } from '../sim/index.ts';
+import {
+  IMPACT_PROFILES,
+  SHIELDED_BOUNCE_DEG,
+  SHIELDED_BOUNCE_PX,
+  computeHitstopMs,
+  deriveImpactEvents,
+} from './impact.ts';
+import type { ImpactEvent, ImpactZone } from './impact.ts';
 import { PALETTES } from './palettes.ts';
 import {
   getSheetRenderScale,
@@ -113,6 +121,8 @@ export type BloodDrop = {
   size: number;
   color: string;
   life: number;
+  maxLife: number;
+  kind: 'stream' | 'drop' | 'mist';
 };
 
 export type BloodStain = {
@@ -120,15 +130,54 @@ export type BloodStain = {
   z: number;
   rx: number;
   ry: number;
+  seed: number;
   life: number;
   maxLife: number;
 };
 
-export const MAX_BLOOD_DROPS = 90;
-export const MAX_BLOOD_STAINS = 60;
+export type FighterRecoilState = {
+  active: boolean;
+  ageTicks: number;
+  holdTicks: number;
+  recoverTicks: number;
+  dir: -1 | 1;
+  maxAngleRad: number;
+  pushPx: number;
+  squash: number;
+  zone: ImpactZone;
+  blocked: boolean;
+  hitFromBehind: boolean;
+};
+
+export type AttackerBounceState = {
+  active: boolean;
+  ageTicks: number;
+  holdTicks: number;
+  recoverTicks: number;
+  backDir: -1 | 1;
+  maxPushPx: number;
+  maxAngleRad: number;
+};
+
+export type KoVisualState = {
+  loser: Side;
+  dir: -1 | 1;
+  ticks: number;
+  xPx: number;
+  yPx: number;
+  vxPx: number;
+  vyPx: number;
+  landed: boolean;
+};
+
+export const MAX_BLOOD_DROPS = 220;
+export const MAX_BLOOD_STAINS = 90;
 
 export type HitFxState = {
   flashTicks: [number, number];
+  recoils: [FighterRecoilState, FighterRecoilState];
+  bounces: [AttackerBounceState, AttackerBounceState];
+  koVisual: KoVisualState | null;
   sparks: HitSpark[];
   bursts: HitBurst[];
   guardFlashes: GuardFlash[];
@@ -137,13 +186,20 @@ export type HitFxState = {
   bloodStains: BloodStain[];
   damageNumbers: DamageNumber[];
   shakeTicks: number;
+  shakeMaxTicks: number;
   shakeMag: number;
+  shakeDirX: -1 | 1;
   screenFlashTicks: number;
   screenFlashMax: number;
-  hitstopFrames: number;
   camX: number;
   camY: number;
   camZoom: number;
+  camZoomKick: number;
+  camZoomKickHoldTicks: number;
+  effectiveZoom: number;
+  koZoomWeight: number;
+  koLoser: Side | null;
+  reducedMotion: boolean;
 };
 
 export type FeedbackSettings = {
@@ -151,11 +207,43 @@ export type FeedbackSettings = {
   haptics: boolean;
   sfx?: boolean;
   bloodFx?: boolean;
+  reducedMotion?: boolean;
 };
+
+function createIdleRecoil(): FighterRecoilState {
+  return {
+    active: false,
+    ageTicks: 0,
+    holdTicks: 0,
+    recoverTicks: 8,
+    dir: 1,
+    maxAngleRad: 0,
+    pushPx: 0,
+    squash: 0,
+    zone: 'body',
+    blocked: false,
+    hitFromBehind: false,
+  };
+}
+
+function createIdleBounce(): AttackerBounceState {
+  return {
+    active: false,
+    ageTicks: 0,
+    holdTicks: 0,
+    recoverTicks: 8,
+    backDir: -1,
+    maxPushPx: 0,
+    maxAngleRad: 0,
+  };
+}
 
 export function createHitFxState(): HitFxState {
   return {
     flashTicks: [0, 0],
+    recoils: [createIdleRecoil(), createIdleRecoil()],
+    bounces: [createIdleBounce(), createIdleBounce()],
+    koVisual: null,
     sparks: [],
     bursts: [],
     guardFlashes: [],
@@ -164,13 +252,20 @@ export function createHitFxState(): HitFxState {
     bloodStains: [],
     damageNumbers: [],
     shakeTicks: 0,
+    shakeMaxTicks: 1,
     shakeMag: 0,
+    shakeDirX: 1,
     screenFlashTicks: 0,
     screenFlashMax: 1,
-    hitstopFrames: 0,
     camX: CANVAS_W / 2,
     camY: CANVAS_H / 2,
     camZoom: 1.12,
+    camZoomKick: 0,
+    camZoomKickHoldTicks: 0,
+    effectiveZoom: 1.12,
+    koZoomWeight: 0,
+    koLoser: null,
+    reducedMotion: false,
   };
 }
 
@@ -198,31 +293,28 @@ function spawnDustBurst(
   }
 }
 
+const DEG_TO_RAD = Math.PI / 180;
+
 export function recordHitFx(
   fx: HitFxState,
   prev: MatchState,
   next: MatchState,
   settings: FeedbackSettings,
+  events?: readonly ImpactEvent[],
 ): void {
-  let anyHit = false;
-  let maxHeavy = false;
-  let anyKo = false;
+  fx.reducedMotion = Boolean(settings.reducedMotion) || !settings.screenShake;
 
+  // Movement & landing dust puffs
   for (const idx of [0, 1] as const) {
     const pF = prev.fighters[idx];
     const nF = next.fighters[idx];
-
-    // Movement & landing dust puffs
     if (pF.y > 0 && nF.y === 0) {
       if (nF.action === 'down' || pF.action === 'fall') {
-        // Knockdown impact dust cloud!
         spawnDustBurst(fx, nF.x, nF.z, 6, 170, 9);
       } else {
-        // Regular jump landing dust
         spawnDustBurst(fx, nF.x, nF.z, 4, 110, 6);
       }
     } else if (nF.action === 'run' && next.tick % 7 === 0) {
-      // Running footstep dust behind runner
       fx.dustPuffs.push({
         x: nF.x - nF.facing * 900,
         y: 200,
@@ -234,34 +326,89 @@ export function recordHitFx(
         maxLife: 12,
       });
     }
+  }
 
-    const dmg = pF.hp - nF.hp;
-    if (dmg <= 0) continue;
+  const impacts = events ?? deriveImpactEvents(prev, next);
+  if (impacts.length === 0) return;
 
-    anyHit = true;
-    const blocked = nF.action === 'defend';
-    const ko = nF.action === 'ko' && pF.action !== 'ko';
-    const knockedDown = nF.action === 'fall' || ko;
-    const heavy = !blocked && (knockedDown || dmg >= 65);
-    if (heavy) maxHeavy = true;
-    if (ko) anyKo = true;
+  const hitstopMs = computeHitstopMs(impacts);
+  const holdTicks = Math.max(1, Math.round((hitstopMs / 1000) * TICKS_PER_SECOND));
 
-    if (blocked) {
-      // Blue guard shield flash + blue sparks
+  let strongestShakeMag = 0;
+  let strongestShakeTicks = 0;
+  let strongestShakeDir: -1 | 1 = 1;
+  let strongestZoomKick = 0;
+  let strongestFlashTicks = 0;
+
+  for (const ev of impacts) {
+    const profile = IMPACT_PROFILES[ev.level];
+    const nV = next.fighters[ev.victim];
+    const heavyVisual =
+      ev.level === 'heavy' || ev.level === 'knockdown' || ev.level === 'ko';
+
+    // 1. Victim recoil (skipped when shielded)
+    if (!ev.shielded) {
+      fx.recoils[ev.victim] = {
+        active: true,
+        ageTicks: 0,
+        holdTicks,
+        recoverTicks: profile.recoilRecoverTicks,
+        dir: ev.dir,
+        maxAngleRad: profile.recoilDeg * DEG_TO_RAD,
+        pushPx: profile.recoilPushPx,
+        squash: profile.recoilSquash,
+        zone: ev.zone,
+        blocked: ev.level === 'block',
+        hitFromBehind: ev.hitFromBehind,
+      };
+    }
+
+    // Visual KO launch arc (uses existing 'fall' sprite before landing into 'ko')
+    if (ev.level === 'ko' && !fx.koVisual) {
+      fx.koVisual = {
+        loser: ev.victim,
+        dir: ev.dir,
+        ticks: 0,
+        xPx: 0,
+        yPx: 2,
+        vxPx: ev.dir * 3.4,
+        vyPx: 8.8,
+        landed: false,
+      };
+    }
+
+    // 2. Attacker melee hit-bounce (projectiles & traps never bounce attacker; whiffs have no event)
+    if (ev.source === 'melee') {
+      const deflected = ev.level === 'block' || ev.shielded;
+      const bouncePx = deflected ? SHIELDED_BOUNCE_PX : profile.attackerBouncePx;
+      const bounceDeg = deflected ? SHIELDED_BOUNCE_DEG : profile.attackerBounceDeg;
+      fx.bounces[ev.attacker] = {
+        active: true,
+        ageTicks: 0,
+        holdTicks,
+        recoverTicks: deflected ? 11 : profile.attackerRecoverTicks,
+        backDir: ev.dir === 1 ? -1 : 1,
+        maxPushPx: bouncePx,
+        maxAngleRad: bounceDeg * DEG_TO_RAD,
+      };
+    }
+
+    // 3. Guard vs Unblocked hit particles
+    if (ev.level === 'block') {
       fx.guardFlashes.push({
-        x: nF.x + nF.facing * 1200,
-        y: nF.y + 4400,
-        z: nF.z,
-        facing: nF.facing,
+        x: nV.x + nV.facing * 1200,
+        y: nV.y + 4400,
+        z: nV.z,
+        facing: nV.facing,
         life: 10,
         maxLife: 10,
       });
       for (let s = 0; s < 5; s += 1) {
         const angle = (Math.PI * 2 * s) / 5 + (next.tick % 5) * 0.25;
         fx.sparks.push({
-          x: nF.x + nF.facing * 1100,
-          y: nF.y + 4400,
-          z: nF.z,
+          x: nV.x + nV.facing * 1100,
+          y: nV.y + 4400,
+          z: nV.z,
           vx: Math.round(Math.cos(angle) * 200),
           vy: Math.round(Math.sin(angle) * 200),
           life: 10,
@@ -270,125 +417,182 @@ export function recordHitFx(
         });
       }
       fx.damageNumbers.push({
-        x: nF.x,
-        y: nF.y + 6200,
-        z: nF.z,
+        x: nV.x,
+        y: nV.y + 6200,
+        z: nV.z,
         vy: 260,
-        value: dmg,
+        value: ev.damage,
         heavy: false,
         blocked: true,
         life: 26,
         maxLife: 26,
       });
     } else {
-      fx.flashTicks[idx] = heavy ? 6 : 4;
+      fx.flashTicks[ev.victim] = heavyVisual ? 6 : ev.level === 'medium' ? 5 : 4;
       fx.bursts.push({
-        x: nF.x,
-        y: nF.y + 4400,
-        z: nF.z,
-        heavy,
-        life: heavy ? 12 : 8,
-        maxLife: heavy ? 12 : 8,
+        x: nV.x,
+        y: nV.y + (ev.zone === 'high' ? 5600 : ev.zone === 'low' ? 2800 : 4400),
+        z: nV.z,
+        heavy: heavyVisual,
+        life: heavyVisual ? 12 : 8,
+        maxLife: heavyVisual ? 12 : 8,
         angleOffset: (next.tick % 12) * 0.26,
       });
       fx.damageNumbers.push({
-        x: nF.x,
-        y: nF.y + 6200,
-        z: nF.z,
-        vy: heavy ? 420 : 320,
-        value: dmg,
-        heavy,
+        x: nV.x,
+        y: nV.y + 7200,
+        z: nV.z,
+        vy: heavyVisual ? 420 : 320,
+        value: ev.damage,
+        heavy: heavyVisual,
         blocked: false,
         life: 34,
         maxLife: 34,
       });
 
-      const sparkCount = heavy ? 12 : 6;
+      const sparkCount = heavyVisual ? 12 : ev.level === 'medium' ? 8 : 5;
       for (let s = 0; s < sparkCount; s += 1) {
         const angle = (Math.PI * 2 * s) / sparkCount + (next.tick % 7) * 0.2;
-        const spd = heavy ? 380 : 230;
+        const spd = heavyVisual ? 380 : ev.level === 'medium' ? 290 : 220;
         fx.sparks.push({
-          x: nF.x,
-          y: nF.y + 4200,
-          z: nF.z,
+          x: nV.x,
+          y: nV.y + 4200,
+          z: nV.z,
           vx: Math.round(Math.cos(angle) * spd),
           vy: Math.round(Math.sin(angle) * spd),
-          life: heavy ? 15 : 10,
-          maxLife: heavy ? 15 : 10,
+          life: heavyVisual ? 15 : 10,
+          maxLife: heavyVisual ? 15 : 10,
           color: s % 3 === 0 ? '#ffffff' : s % 2 === 0 ? '#fde047' : '#fb923c',
         });
       }
 
-      // Pixel-art directional blood splatter (unblocked & unshielded hits only, respects bloodFx toggle)
-      const shielded = pF.shieldTicks > 0 || nF.shieldTicks > 0;
-      if ((settings.bloodFx ?? true) && !shielded) {
-        const opp = next.fighters[idx === 0 ? 1 : 0];
-        const sprayDir = nF.x >= opp.x ? 1 : -1;
-        const dropCount = heavy ? 18 : 9;
-        const bloodColors = ['#ef4444', '#dc2626', '#f87171'] as const;
-        for (let b = 0; b < dropCount; b += 1) {
-          const seed = (next.tick * 17 + b * 31 + idx * 11) % 100;
-          const speedX = (heavy ? 420 : 280) + (seed % 340);
-          const speedY = (heavy ? 320 : 220) + ((seed * 7) % 300);
+      // Directional organic pixel blood (unblocked & unshielded hits only, respects bloodFx toggle)
+      if ((settings.bloodFx ?? true) && !ev.shielded) {
+        const sprayDir = ev.dir;
+        const originY =
+          nV.y + (ev.zone === 'high' ? 5400 : ev.zone === 'low' ? 2600 : 4100);
+        const bloodColors = ['#dc2626', '#b91c1c', '#991b1b', '#ef4444'] as const;
+
+        // Deterministic per-hit PRNG for organic spread (never evenly spaced or chain-like)
+        let rng =
+          ((next.tick + 1) * 2654435761 + ev.victim * 97 + ev.damage * 31 + fx.bloodDrops.length * 17) >>>
+          0;
+        const rand = (): number => {
+          rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+          return rng / 4294967296;
+        };
+
+        // (a) Fan-shaped blood mist erupting from exit side (outside body silhouette along sprayDir)
+        const mistCount = profile.bloodMistCount;
+        for (let m = 0; m < mistCount; m += 1) {
+          const angle = (rand() - 0.42) * 1.4; // fan cone biased slightly upward
+          const spd = (heavyVisual ? 380 : 280) + rand() * (heavyVisual ? 520 : 340);
           fx.bloodDrops.push({
-            x: nF.x + sprayDir * (1400 + (seed % 900)),
-            y: nF.y + 3400 + ((seed * 13) % 2400),
-            z: nF.z + ((seed % 5) - 2) * 240,
-            vx: Math.round(sprayDir * speedX),
-            vy: Math.round(speedY),
-            size: heavy ? (b % 3 === 0 ? 8 : 6) : b % 2 === 0 ? 6 : 4,
-            color: bloodColors[b % bloodColors.length]!,
-            life: 52,
+            x: nV.x + sprayDir * (1400 + rand() * 1000),
+            y: originY + (rand() - 0.5) * 1500,
+            z: nV.z + (rand() - 0.5) * 900,
+            vx: Math.round(sprayDir * Math.cos(angle) * spd),
+            vy: Math.round(Math.sin(angle) * spd + 80 + rand() * 140),
+            size: rand() < 0.6 ? 2 : rand() < 0.9 ? 3 : 4,
+            color: rand() < 0.45 ? '#ef4444' : rand() < 0.8 ? '#dc2626' : '#b91c1c',
+            life: 14 + Math.floor(rand() * 10),
+            maxLife: 24,
+            kind: 'mist',
           });
         }
-        // Immediate small splash onto pavement directly behind target on heavy hits
-        if (heavy) {
-          for (let g = 0; g < 3; g += 1) {
-            fx.bloodStains.push({
-              x: nF.x + sprayDir * (2200 + g * 1300),
-              z: nF.z + (g - 1) * 350,
-              rx: 9 + (g % 2) * 3,
-              ry: 3.5 + (g % 2),
-              life: 110,
-              maxLife: 110,
-            });
-          }
-          if (fx.bloodStains.length > MAX_BLOOD_STAINS) {
-            fx.bloodStains.splice(0, fx.bloodStains.length - MAX_BLOOD_STAINS);
-          }
+
+        // (b) Prominent broken, tapering main jet erupting from exit side (thick-to-thin, organic gaps)
+        for (let st = 0; st < profile.bloodStreamCount; st += 1) {
+          if (rand() < 0.16) continue;
+          const t = (st + rand() * 0.9) / Math.max(1, profile.bloodStreamCount);
+          const angle = 0.14 + (1 - t) * 0.42 + (rand() - 0.5) * 0.34;
+          const spd = (heavyVisual ? 560 : 400) + (1 - t) * (heavyVisual ? 540 : 320) + (rand() - 0.5) * 180;
+          const size = t < 0.25 ? (rand() < 0.45 ? 6 : 5) : t < 0.6 ? (rand() < 0.55 ? 4 : 3) : (rand() < 0.65 ? 3 : 2);
+          fx.bloodDrops.push({
+            x: nV.x + sprayDir * (1500 + rand() * 1100),
+            y: originY + (rand() - 0.5) * 900,
+            z: nV.z + (rand() - 0.5) * 700,
+            vx: Math.round(sprayDir * Math.cos(angle) * spd),
+            vy: Math.round(Math.sin(angle) * spd),
+            size,
+            color: bloodColors[Math.floor(rand() * bloodColors.length)]!,
+            life: 24 + Math.floor(rand() * 10),
+            maxLife: 34,
+            kind: 'stream',
+          });
         }
+
+        // (c) Scattered droplets fanning out from back side (mostly 2-4px, few 5px; lands ~0.35s)
+        for (let b = 0; b < profile.bloodDropCount; b += 1) {
+          const angle = -0.22 + rand() * 1.15;
+          const spd = (heavyVisual ? 420 : 280) + rand() * (heavyVisual ? 520 : 340);
+          const r = rand();
+          const size = r < 0.35 ? 2 : r < 0.72 ? 3 : r < 0.9 ? 4 : 5;
+          fx.bloodDrops.push({
+            x: nV.x + sprayDir * (1350 + rand() * 1100),
+            y: originY + (rand() - 0.5) * 1600,
+            z: nV.z + (rand() - 0.5) * 1000,
+            vx: Math.round(sprayDir * Math.cos(angle) * spd),
+            vy: Math.round(Math.sin(angle) * spd),
+            size,
+            color: bloodColors[Math.floor(rand() * bloodColors.length)]!,
+            life: 22 + Math.floor(rand() * 10),
+            maxLife: 32,
+            kind: 'drop',
+          });
+        }
+
         if (fx.bloodDrops.length > MAX_BLOOD_DROPS) {
           fx.bloodDrops.splice(0, fx.bloodDrops.length - MAX_BLOOD_DROPS);
         }
       }
     }
 
-    // Haptic vibration (gracefully ignored if unsupported or disabled)
-    if (settings.haptics && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    // Track strongest camera impulse across simultaneous hits
+    if (profile.shakeMag > strongestShakeMag) {
+      strongestShakeMag = profile.shakeMag;
+      strongestShakeTicks = Math.max(
+        3,
+        Math.round((profile.shakeDurationMs / 1000) * TICKS_PER_SECOND),
+      );
+      strongestShakeDir = ev.dir;
+    }
+    if (profile.zoomKick > strongestZoomKick) {
+      strongestZoomKick = profile.zoomKick;
+    }
+    if (profile.screenFlashTicks > strongestFlashTicks) {
+      strongestFlashTicks = profile.screenFlashTicks;
+    }
+
+    // Haptic vibration
+    if (
+      settings.haptics &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.vibrate === 'function'
+    ) {
       try {
-        if (idx === 0) {
-          navigator.vibrate(knockedDown ? 120 : 40);
-        } else {
-          navigator.vibrate(15);
-        }
+        navigator.vibrate(ev.victim === 0 ? profile.hapticVictimMs : profile.hapticAttackerMs);
       } catch {
         // Ignore vibrate errors
       }
     }
   }
 
-  if (anyHit) {
-    fx.hitstopFrames = 4;
-    if (settings.screenShake) {
-      fx.shakeTicks = maxHeavy ? 10 : 5;
-      fx.shakeMag = maxHeavy ? 7 : 3;
-      if (anyKo) {
-        fx.screenFlashTicks = 6;
-        fx.screenFlashMax = 6;
-      } else if (maxHeavy) {
-        fx.screenFlashTicks = 4;
-        fx.screenFlashMax = 4;
-      }
+  // Camera shake, zoom kick & screen flash respect screenShake / prefers-reduced-motion
+  if (!fx.reducedMotion) {
+    if (strongestShakeMag > 0) {
+      fx.shakeMag = strongestShakeMag;
+      fx.shakeTicks = strongestShakeTicks;
+      fx.shakeMaxTicks = strongestShakeTicks;
+      fx.shakeDirX = strongestShakeDir;
+    }
+    if (strongestZoomKick > fx.camZoomKick) {
+      fx.camZoomKick = strongestZoomKick;
+      fx.camZoomKickHoldTicks = Math.min(6, holdTicks);
+    }
+    if (strongestFlashTicks > fx.screenFlashTicks) {
+      fx.screenFlashTicks = strongestFlashTicks;
+      fx.screenFlashMax = strongestFlashTicks;
     }
   }
 }
@@ -398,6 +602,48 @@ export function tickHitFx(fx: HitFxState): void {
   if (fx.flashTicks[1] > 0) fx.flashTicks[1] -= 1;
   if (fx.shakeTicks > 0) fx.shakeTicks -= 1;
   if (fx.screenFlashTicks > 0) fx.screenFlashTicks -= 1;
+  if (fx.camZoomKickHoldTicks > 0) {
+    fx.camZoomKickHoldTicks -= 1;
+  } else if (fx.camZoomKick > 0.0005) {
+    fx.camZoomKick *= 0.89;
+  } else {
+    fx.camZoomKick = 0;
+  }
+
+  // Advance victim recoil & attacker bounce poses at fixed 60Hz
+  for (const idx of [0, 1] as const) {
+    const rec = fx.recoils[idx];
+    if (rec.active) {
+      rec.ageTicks += 1;
+      if (rec.ageTicks > rec.holdTicks + rec.recoverTicks) {
+        rec.active = false;
+      }
+    }
+    const bnc = fx.bounces[idx];
+    if (bnc.active) {
+      bnc.ageTicks += 1;
+      if (bnc.ageTicks > bnc.holdTicks + bnc.recoverTicks) {
+        bnc.active = false;
+      }
+    }
+  }
+
+  // Advance KO visual launch arc (after hitstop hold ends)
+  if (fx.koVisual && !fx.koVisual.landed) {
+    const rec = fx.recoils[fx.koVisual.loser];
+    const inFreeze = rec.active && rec.ageTicks < rec.holdTicks;
+    if (!inFreeze) {
+      fx.koVisual.ticks += 1;
+      fx.koVisual.xPx += fx.koVisual.vxPx;
+      fx.koVisual.yPx += fx.koVisual.vyPx;
+      fx.koVisual.vxPx *= 0.96;
+      fx.koVisual.vyPx -= 0.72;
+      if (fx.koVisual.yPx <= 0) {
+        fx.koVisual.yPx = 0;
+        fx.koVisual.landed = true;
+      }
+    }
+  }
 
   for (let i = fx.sparks.length - 1; i >= 0; i -= 1) {
     const sp = fx.sparks[i]!;
@@ -430,19 +676,30 @@ export function tickHitFx(fx: HitFxState): void {
     const bd = fx.bloodDrops[i]!;
     bd.x += bd.vx;
     bd.y += bd.vy;
-    bd.vy -= 36;
+    if (bd.kind === 'mist') {
+      // High air drag: fan mist quickly slows and dissipates outside exit side
+      bd.vx = Math.round(bd.vx * 0.83);
+      bd.vy = Math.round(bd.vy * 0.85 - 10);
+    } else {
+      // Moderate drag + strong gravity so droplets clear silhouette and land within ~0.35s
+      bd.vx = Math.round(bd.vx * 0.93);
+      bd.vy -= 56;
+    }
     bd.life -= 1;
     if (bd.y <= 0) {
-      fx.bloodStains.push({
-        x: bd.x,
-        z: bd.z,
-        rx: bd.size + 3.5,
-        ry: Math.max(2.5, bd.size * 0.6),
-        life: 110,
-        maxLife: 110,
-      });
-      if (fx.bloodStains.length > MAX_BLOOD_STAINS) {
-        fx.bloodStains.splice(0, fx.bloodStains.length - MAX_BLOOD_STAINS);
+      if (bd.kind !== 'mist') {
+        fx.bloodStains.push({
+          x: bd.x,
+          z: bd.z,
+          rx: Math.max(3, bd.size + 2),
+          ry: Math.max(1.8, bd.size * 0.48),
+          seed: (Math.abs(Math.round(bd.x / 50)) + bd.size * 17) & 0xff,
+          life: 120,
+          maxLife: 120,
+        });
+        if (fx.bloodStains.length > MAX_BLOOD_STAINS) {
+          fx.bloodStains.splice(0, fx.bloodStains.length - MAX_BLOOD_STAINS);
+        }
       }
       fx.bloodDrops.splice(i, 1);
     } else if (bd.life <= 0) {
@@ -519,6 +776,130 @@ function drawProjectiles(ctx: CanvasRenderingContext2D, state: MatchState, effec
   }
 }
 
+export type FighterVisualTransform = {
+  offsetX: number;
+  offsetY: number;
+  angleRad: number;
+  scaleX: number;
+  scaleY: number;
+};
+
+function computeAttackLean(f: FighterState): { dx: number; angleRad: number } {
+  let startupEnd = -1;
+  let activeEnd = -1;
+  if (f.action === 'special' && f.specialSlot !== null) {
+    const sp = getSpecial(f.characterId, f.specialSlot);
+    if (sp.kind !== 'heal' && sp.kind !== 'shield') {
+      startupEnd = sp.startup;
+      activeEnd = sp.startup + sp.active;
+    }
+  } else {
+    const spec = ACTIONS[f.action];
+    if (spec.activeRange) {
+      startupEnd = spec.activeRange[0];
+      activeEnd = spec.activeRange[1];
+    } else if (spec.activeUntilLand !== undefined) {
+      startupEnd = spec.activeUntilLand;
+      activeEnd = 999;
+    }
+  }
+  if (startupEnd < 0) return { dx: 0, angleRad: 0 };
+
+  if (f.actionTick < startupEnd) {
+    // Subtle wind-up lean back before active frame
+    return { dx: -f.facing * 2.2, angleRad: -f.facing * 3 * DEG_TO_RAD };
+  }
+  if (f.actionTick <= activeEnd) {
+    // Subtle forward commitment on active frame
+    return { dx: f.facing * 3, angleRad: f.facing * 3.5 * DEG_TO_RAD };
+  }
+  return { dx: 0, angleRad: 0 };
+}
+
+export function computeFighterVisualTransform(
+  f: FighterState,
+  recoil?: FighterRecoilState,
+  bounce?: AttackerBounceState,
+): FighterVisualTransform {
+  let offsetX = 0;
+  let offsetY = 0;
+  let angleRad = 0;
+  let scaleX = 1;
+  let scaleY = 1;
+
+  if (recoil && recoil.active) {
+    let amount = 0;
+    let jitterX = 0;
+    if (recoil.ageTicks <= recoil.holdTicks) {
+      // Snap rapidly to max angle & hold with horizontal micro-vibration during hitstop
+      amount = recoil.ageTicks === 0 ? 0.85 : 1;
+      jitterX = (recoil.ageTicks % 2 === 0 ? 1 : -1) * (recoil.blocked ? 1.2 : 2.0);
+    } else {
+      const u = Math.min(1, (recoil.ageTicks - recoil.holdTicks) / Math.max(1, recoil.recoverTicks));
+      // Damped overshoot spring returning to rest
+      amount = Math.exp(-u * 3.6) * Math.cos(u * Math.PI * 1.4);
+    }
+
+    const posAmt = Math.max(0, amount);
+    if (recoil.blocked) {
+      // Guard impact: visible backward brace & downward sink to open clear gap with attacker
+      offsetX += recoil.dir * recoil.pushPx * amount + jitterX;
+      offsetY += 4 * posAmt;
+      scaleX *= 1 + recoil.squash * posAmt;
+      scaleY *= 1 - recoil.squash * posAmt;
+    } else if (recoil.zone === 'high') {
+      angleRad += recoil.dir * recoil.maxAngleRad * 1.15 * amount;
+      offsetX += recoil.dir * recoil.pushPx * amount + jitterX;
+      scaleX *= 1 - recoil.squash * 0.55 * posAmt;
+      scaleY *= 1 + recoil.squash * 0.4 * posAmt;
+    } else if (recoil.zone === 'low') {
+      // Low sweep: legs kicked out in force direction, torso tilts opposite
+      angleRad += -recoil.dir * recoil.maxAngleRad * 0.65 * amount;
+      offsetX += recoil.dir * recoil.pushPx * 1.1 * amount + jitterX;
+      offsetY -= 2 * posAmt;
+      scaleX *= 1 + recoil.squash * 0.35 * posAmt;
+      scaleY *= 1 - recoil.squash * 0.35 * posAmt;
+    } else {
+      // Body hit: hunch inward + compress
+      angleRad += recoil.dir * recoil.maxAngleRad * 0.78 * amount;
+      offsetX += recoil.dir * recoil.pushPx * 0.92 * amount + jitterX;
+      offsetY += 3 * posAmt;
+      scaleX *= 1 - recoil.squash * 0.95 * posAmt;
+      scaleY *= 1 - recoil.squash * 0.45 * posAmt;
+    }
+
+    // Clamp angle for knockdown / KO frames so sprite never clips into floor or flips upside down
+    if (f.action === 'down' || f.action === 'ko') {
+      angleRad = 0;
+      offsetY = 0;
+    } else if (f.action === 'fall') {
+      const maxFallRad = 12 * DEG_TO_RAD;
+      angleRad = Math.max(-maxFallRad, Math.min(maxFallRad, angleRad));
+    }
+  } else if (bounce && bounce.active) {
+    if (bounce.ageTicks < bounce.holdTicks) {
+      // Brief contact freeze before bouncing back
+      offsetX += -bounce.backDir * 1.5;
+    } else {
+      const u = Math.min(1, (bounce.ageTicks - bounce.holdTicks) / Math.max(1, bounce.recoverTicks));
+      const snap = Math.sin(Math.min(1, u * 4.8) * Math.PI * 0.5);
+      const decay = Math.pow(1 - u, 1.15);
+      const curve = Math.min(1, snap * decay * 1.45);
+      offsetX += bounce.backDir * bounce.maxPushPx * curve;
+      angleRad += bounce.backDir * bounce.maxAngleRad * curve;
+    }
+  } else {
+    const lean = computeAttackLean(f);
+    offsetX += lean.dx;
+    angleRad += lean.angleRad;
+  }
+
+  // Clamp visual displacement to <= 10px so sim hitboxes remain truthful
+  offsetX = Math.max(-10, Math.min(10, offsetX));
+
+  return { offsetX, offsetY, angleRad, scaleX, scaleY };
+}
+
 function drawFighter(
   ctx: CanvasRenderingContext2D,
   f: FighterState,
@@ -526,13 +907,27 @@ function drawFighter(
   labelOffsetY: number,
   sheet: LoadedSpriteSheet | null,
   flashing: boolean,
+  recoil?: FighterRecoilState,
+  bounce?: AttackerBounceState,
+  koVisual?: KoVisualState | null,
 ): void {
-  const { sx, sy, groundY } = worldToScreen(f.x, f.y, f.z);
-  const bodyH = CHAR_HEIGHT / UNIT_PER_PX;
-  const spec = ACTIONS[f.action];
+  const { sx: baseSx, sy: baseSy, groundY } = worldToScreen(f.x, f.y, f.z);
+  const koAirborne = Boolean(koVisual && !koVisual.landed && f.action === 'ko');
+  const koOffsetX = koVisual && f.action === 'ko' ? koVisual.xPx : 0;
+  const koOffsetY = koAirborne && koVisual ? -koVisual.yPx : 0;
+  const sx = baseSx + koOffsetX;
+  const sy = baseSy + koOffsetY;
+  const renderFighter: FighterState = koAirborne && koVisual
+    ? { ...f, action: 'fall', actionTick: Math.min(2, Math.floor(koVisual.ticks / 4)) }
+    : f;
 
-  // Ground shadow (scaled 1.15x to match enlarged fighters)
-  const shadowScale = Math.max(0.4, 1 - f.y / 25000);
+  const bodyH = CHAR_HEIGHT / UNIT_PER_PX;
+  const spec = ACTIONS[renderFighter.action];
+  const vt = computeFighterVisualTransform(renderFighter, recoil, bounce);
+
+  // Ground shadow stays anchored at sim (sx, groundY) (follows KO visual launch horizontally)
+  const airHeightPx = f.y / UNIT_PER_PX + (koAirborne && koVisual ? koVisual.yPx : 0);
+  const shadowScale = Math.max(0.4, 1 - airHeightPx / 250);
   ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
   ctx.beginPath();
   ctx.ellipse(sx, groundY, 28 * shadowScale, 9 * shadowScale, 0, 0, Math.PI * 2);
@@ -549,16 +944,19 @@ function drawFighter(
     ctx.fillStyle = 'rgba(96, 165, 250, 0.18)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.ellipse(sx, sy - 42, 34, 46, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx + vt.offsetX, sy - 42 + vt.offsetY, 34, 46, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
 
   if (sheet) {
-    const { rect, anchor } = resolveFighterFrame(f, sheet.meta);
+    const { rect, anchor } = resolveFighterFrame(renderFighter, sheet.meta);
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    ctx.translate(sx, sy);
+    // Pivot around feet (sx, sy) with visual offset, world-space rotation, and squash/stretch
+    ctx.translate(sx + vt.offsetX, sy + vt.offsetY);
+    if (vt.angleRad !== 0) ctx.rotate(vt.angleRad);
+    if (vt.scaleX !== 1 || vt.scaleY !== 1) ctx.scale(vt.scaleX, vt.scaleY);
     if (f.facing === -1) ctx.scale(-1, 1);
     const scale = getSheetRenderScale(sheet.meta);
     const dx = -anchor[0] * scale;
@@ -587,13 +985,18 @@ function drawFighter(
     ctx.restore();
   } else {
     const palette = PALETTES[f.paletteId];
+    ctx.save();
+    ctx.translate(sx + vt.offsetX, sy + vt.offsetY);
+    if (vt.angleRad !== 0) ctx.rotate(vt.angleRad);
+    if (vt.scaleX !== 1 || vt.scaleY !== 1) ctx.scale(vt.scaleX, vt.scaleY);
     ctx.fillStyle = flashing ? '#ffffff' : palette.primary;
-    ctx.fillRect(sx - 18, sy - bodyH, 36, bodyH);
+    ctx.fillRect(-18, -bodyH, 36, bodyH);
+    ctx.restore();
   }
   ctx.restore();
 
   // Compact 1P / 2P tag only (no debug action names)
-  const labelX = Math.max(28, Math.min(CANVAS_W - 28, sx));
+  const labelX = Math.max(28, Math.min(CANVAS_W - 28, sx + vt.offsetX));
   const labelY = sy - bodyH * 1.16 - 10 + labelOffsetY;
   ctx.font = '800 11px system-ui, sans-serif';
   ctx.textAlign = 'center';
@@ -627,18 +1030,34 @@ function drawStarburst(
 }
 
 function drawDustPuffs(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
-  // Ground blood stains (dark rim + crimson pixel puddle lingering on pavement before fading)
+  // Irregular pixel-art ground blood blotches (multi-lobe puddles with dark rim)
   for (const st of fx.bloodStains) {
     const { sx, groundY } = worldToScreen(st.x, 0, st.z);
-    const alpha = Math.min(0.88, (st.life / st.maxLife) * 1.2);
-    const rx = Math.round(st.rx);
-    const ry = Math.round(st.ry);
+    const alpha = Math.min(0.88, (st.life / st.maxLife) * 1.25);
+    const rx = Math.max(3, Math.round(st.rx));
+    const ry = Math.max(2, Math.round(st.ry));
+    const cx = Math.round(sx);
+    const cy = Math.round(groundY);
+    const s1 = ((st.seed & 7) - 3) * 1.5;
+    const s2 = (((st.seed >> 3) & 7) - 3) * 1.2;
+    const s3 = (((st.seed >> 6) & 3) + 1);
     ctx.save();
     ctx.globalAlpha = alpha;
+    // Dark rim layer
     ctx.fillStyle = '#450a0a';
-    ctx.fillRect(Math.round(sx - rx - 1), Math.round(groundY - ry - 1), rx * 2 + 2, ry * 2 + 2);
+    ctx.fillRect(cx - rx - 1, cy - Math.ceil(ry * 0.7) - 1, rx * 2 + 2, Math.ceil(ry * 1.4) + 2);
+    ctx.fillRect(cx - Math.ceil(rx * 0.65) - 1, cy - ry - 1, Math.ceil(rx * 1.3) + 2, ry * 2 + 2);
+    ctx.fillRect(Math.round(cx + rx * 0.6 + s1) - 1, Math.round(cy + s2 * 0.5) - 1, s3 + 4, Math.max(3, ry) + 1);
+    ctx.fillRect(Math.round(cx - rx * 0.9 - s3) - 1, Math.round(cy - s2 * 0.4) - 1, s3 + 3, Math.max(2, ry - 1) + 1);
+    // Crimson inner puddle + irregular satellites
     ctx.fillStyle = '#b91c1c';
-    ctx.fillRect(Math.round(sx - rx), Math.round(groundY - ry), rx * 2, ry * 2);
+    ctx.fillRect(cx - rx, cy - Math.ceil(ry * 0.7), rx * 2, Math.ceil(ry * 1.4));
+    ctx.fillRect(cx - Math.ceil(rx * 0.65), cy - ry, Math.ceil(rx * 1.3), ry * 2);
+    ctx.fillRect(Math.round(cx + rx * 0.6 + s1), Math.round(cy + s2 * 0.5), s3 + 2, Math.max(2, ry - 1));
+    ctx.fillRect(Math.round(cx - rx * 0.9 - s3), Math.round(cy - s2 * 0.4), s3 + 1, Math.max(2, ry - 2));
+    // Subtle deeper center
+    ctx.fillStyle = '#991b1b';
+    ctx.fillRect(cx - Math.floor(rx * 0.4), cy - Math.floor(ry * 0.4), Math.max(2, Math.floor(rx * 0.8)), Math.max(1, Math.floor(ry * 0.8)));
     ctx.restore();
   }
 
@@ -729,7 +1148,7 @@ function drawHitFx(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
     ctx.restore();
   }
 
-  // 3. Directional Spark Particles & Pixel Blood Droplets
+  // 3. Directional Spark Particles
   for (const sp of fx.sparks) {
     const { sx, sy } = worldToScreen(sp.x, sp.y, sp.z);
     ctx.save();
@@ -739,21 +1158,6 @@ function drawHitFx(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
     ctx.arc(sx, sy, 3.8, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-  }
-  for (const bd of fx.bloodDrops) {
-    const { sx, sy } = worldToScreen(bd.x, bd.y, bd.z);
-    const half = Math.floor(bd.size / 2);
-    const px = Math.round(sx - half);
-    const py = Math.round(sy - half);
-    // Crisp dark border so blood pops clearly even over red clothing
-    ctx.fillStyle = '#450a0a';
-    ctx.fillRect(px - 1, py - 1, bd.size + 2, bd.size + 2);
-    ctx.fillStyle = bd.color;
-    ctx.fillRect(px, py, bd.size, bd.size);
-    if (bd.size >= 6) {
-      ctx.fillStyle = '#fecaca';
-      ctx.fillRect(px + 1, py + 1, 2, 2);
-    }
   }
 
   // 4. Bouncing Damage Numbers
@@ -778,6 +1182,53 @@ function drawHitFx(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
     ctx.fillText(`-${dn.value}`, 0, 0);
     ctx.restore();
   }
+
+  // 5. Foreground Organic Pixel Blood Spray (drawn in front of fighters, sparks & numbers)
+  for (const bd of fx.bloodDrops) {
+    const { sx, sy } = worldToScreen(bd.x, bd.y, bd.z);
+    if (bd.kind === 'mist') {
+      const alpha = Math.max(0, (bd.life / Math.max(1, bd.maxLife)) * 0.72);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = bd.color;
+      const sz = Math.max(2, Math.round(bd.size));
+      ctx.fillRect(Math.round(sx - sz / 2), Math.round(sy - sz / 2), sz, sz);
+      ctx.restore();
+      continue;
+    }
+
+    // Small droplets (2-4px): no outline, no white dot; subtle velocity stretch
+    if (bd.size <= 4) {
+      const speed = Math.hypot(bd.vx, bd.vy);
+      const stretch = Math.min(1.5, 1.0 + speed / 1200);
+      const angle = Math.atan2(-bd.vy, bd.vx);
+      const len = Math.max(2, Math.round(bd.size * stretch));
+      const thick = Math.max(2, Math.round(bd.size * 0.72));
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(angle);
+      ctx.fillStyle = bd.color;
+      ctx.fillRect(-Math.round(len / 2), -Math.round(thick / 2), len, thick);
+      ctx.restore();
+      continue;
+    }
+
+    // Minority larger lead drops (5-6px): tapered pixel drop with subtle dark leading edge, no white dot
+    const speed = Math.hypot(bd.vx, bd.vy);
+    const stretch = Math.min(1.75, 1.15 + speed / 950);
+    const angle = Math.atan2(-bd.vy, bd.vx);
+    const len = Math.max(5, Math.round(bd.size * stretch));
+    const thick = Math.max(3, Math.round(bd.size * 0.62));
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(angle);
+    ctx.fillStyle = '#450a0a';
+    ctx.fillRect(-Math.round(len * 0.1), -Math.round(thick / 2), Math.round(len * 0.6) + 1, thick + 1);
+    ctx.fillStyle = bd.color;
+    ctx.fillRect(-Math.round(len * 0.5), -Math.max(1, Math.floor(thick * 0.3)), Math.round(len * 0.45), Math.max(2, Math.floor(thick * 0.6)));
+    ctx.fillRect(-Math.round(len * 0.12), -Math.round(thick / 2), Math.round(len * 0.55), thick);
+    ctx.restore();
+  }
 }
 
 export type HudOptions = {
@@ -785,6 +1236,8 @@ export type HudOptions = {
   canvasCssWidth?: number;
   /** True when on-screen touch controls (with special buttons) are visible. */
   touchControlsVisible?: boolean;
+  /** Hide winner banner during KO finish slowmo until sequence completes (defaults to true). */
+  showWinnerBanner?: boolean;
 };
 
 export type HudLayout = {
@@ -969,7 +1422,7 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState, hudOptions?: 
     layout.timerFontPx,
   );
 
-  if (state.winner !== null) {
+  if (state.winner !== null && (hudOptions?.showWinnerBanner ?? true)) {
     const bannerY = layout.compact ? 132 : 140;
     const bannerH = layout.compact ? 156 : 130;
     ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
@@ -1008,24 +1461,38 @@ function updateCamera(fx: HitFxState, state: MatchState): void {
   const spanY = Math.max(250, maxFootY - Math.min(minHeadY, 155)) + 95;
   const zoomY = Math.min(1.3, Math.max(1.0, CANVAS_H / spanY));
 
-  const targetZoom = Math.min(zoomX, zoomY);
-  fx.camZoom += (targetZoom - fx.camZoom) * 0.12;
-  const zoom = Math.max(1.0, Math.min(1.3, fx.camZoom));
+  const koActive = !fx.reducedMotion && fx.koZoomWeight > 0.001 && fx.koLoser !== null;
+  const baseTargetZoom = Math.min(zoomX, zoomY);
+  const targetZoom = koActive
+    ? baseTargetZoom + (1.6 - baseTargetZoom) * fx.koZoomWeight
+    : baseTargetZoom;
+  // Reach 1.6x KO focus within the first 150ms of slowmo
+  const zoomLerp = koActive ? 0.52 : 0.12;
+  fx.camZoom += (targetZoom - fx.camZoom) * zoomLerp;
+  const zoom = Math.max(1.0, Math.min(1.65, fx.camZoom));
 
   const halfW = CANVAS_W / (2 * zoom);
   const halfH = CANVAS_H / (2 * zoom);
 
-  const rawCamX = (posA.sx + posB.sx) / 2;
-  const targetCamX = Math.max(halfW, Math.min(CANVAS_W - halfW, rawCamX));
+  let rawCamX = (posA.sx + posB.sx) / 2;
+  let rawCamY = (posA.groundY + posB.groundY) / 2 - 62 - (Math.max(fA.y, fB.y) / UNIT_PER_PX) * 0.35;
 
-  // Ground-anchored vertical framing: keeps fighters centered in open street between HUD and bottom buttons
-  const midGroundY = (posA.groundY + posB.groundY) / 2;
-  const highestAir = Math.max(fA.y, fB.y) / UNIT_PER_PX;
-  const rawCamY = midGroundY - 62 - highestAir * 0.35;
+  if (koActive && fx.koLoser !== null) {
+    const loserPos = fx.koLoser === 0 ? posA : posB;
+    const koOffX = fx.koVisual && fx.koVisual.loser === fx.koLoser ? fx.koVisual.xPx : 0;
+    const koOffY = fx.koVisual && fx.koVisual.loser === fx.koLoser && !fx.koVisual.landed ? -fx.koVisual.yPx : 0;
+    const focusX = loserPos.sx + koOffX;
+    const focusY = loserPos.sy + koOffY - 44;
+    rawCamX = rawCamX + (focusX - rawCamX) * fx.koZoomWeight;
+    rawCamY = rawCamY + (focusY - rawCamY) * fx.koZoomWeight;
+  }
+
+  const targetCamX = Math.max(halfW, Math.min(CANVAS_W - halfW, rawCamX));
   const targetCamY = Math.max(halfH, Math.min(CANVAS_H - halfH, rawCamY));
 
-  fx.camX += (targetCamX - fx.camX) * 0.14;
-  fx.camY += (targetCamY - fx.camY) * 0.14;
+  const posLerp = koActive ? 0.52 : 0.14;
+  fx.camX += (targetCamX - fx.camX) * posLerp;
+  fx.camY += (targetCamY - fx.camY) * posLerp;
   // Re-clamp after lerp so zoomed stage NEVER exposes blank edges
   fx.camX = Math.max(halfW, Math.min(CANVAS_W - halfW, fx.camX));
   fx.camY = Math.max(halfH, Math.min(CANVAS_H - halfH, fx.camY));
@@ -1043,16 +1510,42 @@ export function renderMatch(
   }
 
   ctx.save();
-  if (fx && fx.shakeTicks > 0) {
-    const ox = (fx.shakeTicks % 2 === 0 ? 1 : -1) * fx.shakeMag;
-    const oy = (fx.shakeTicks % 3 === 0 ? -1 : 1) * Math.ceil(fx.shakeMag * 0.6);
-    ctx.translate(ox, oy);
+  let ox = 0;
+  let oy = 0;
+  if (fx && !fx.reducedMotion && fx.shakeTicks > 0) {
+    const elapsed = Math.max(0, fx.shakeMaxTicks - fx.shakeTicks);
+    const progress = elapsed / Math.max(1, fx.shakeMaxTicks);
+    const decay = Math.exp(-progress * 3.8);
+    // Directional exponential-decay shake along force vector
+    ox = fx.shakeDirX * fx.shakeMag * decay * Math.cos(progress * Math.PI * 5);
+    oy = fx.shakeMag * 0.35 * decay * Math.sin(progress * Math.PI * 6.5);
   }
 
-  if (fx && fx.camZoom > 1.001) {
-    ctx.translate(CANVAS_W / 2, CANVAS_H / 2);
-    ctx.scale(fx.camZoom, fx.camZoom);
-    ctx.translate(-fx.camX, -fx.camY);
+  if (fx) {
+    const zoomKick = fx.reducedMotion ? 0 : fx.camZoomKick;
+    const minShakeZoom =
+      ox !== 0 || oy !== 0
+        ? 1 + Math.max((Math.abs(ox) * 2 + 2) / CANVAS_W, (Math.abs(oy) * 2 + 2) / CANVAS_H)
+        : 1;
+    const effZoom = Math.max(minShakeZoom, Math.min(1.68, fx.camZoom + zoomKick));
+    fx.effectiveZoom = effZoom;
+
+    if (effZoom > 1.001 || ox !== 0 || oy !== 0) {
+      const halfW = CANVAS_W / (2 * effZoom);
+      const halfH = CANVAS_H / (2 * effZoom);
+      const padX = Math.abs(ox) / effZoom;
+      const padY = Math.abs(oy) / effZoom;
+      const minX = Math.min(CANVAS_W / 2, halfW + padX);
+      const maxX = Math.max(CANVAS_W / 2, CANVAS_W - halfW - padX);
+      const minY = Math.min(CANVAS_H / 2, halfH + padY);
+      const maxY = Math.max(CANVAS_H / 2, CANVAS_H - halfH - padY);
+      const clampedCamX = Math.max(minX, Math.min(maxX, fx.camX));
+      const clampedCamY = Math.max(minY, Math.min(maxY, fx.camY));
+
+      ctx.translate(CANVAS_W / 2 + ox, CANVAS_H / 2 + oy);
+      ctx.scale(effZoom, effZoom);
+      ctx.translate(-clampedCamX, -clampedCamY);
+    }
   }
 
   drawNightMarketStage(ctx, state.tick);
@@ -1067,6 +1560,7 @@ export function renderMatch(
     Math.abs(posA.sx - posB.sx) < 110 && Math.abs(posA.sy - posB.sy) < 18;
 
   const drawOrder: Array<{
+    side: Side;
     fighter: FighterState;
     label: string;
     labelOffsetY: number;
@@ -1074,6 +1568,7 @@ export function renderMatch(
     flashing: boolean;
   }> = [
     {
+      side: 0,
       fighter: state.fighters[0],
       label: '1P',
       labelOffsetY: 0,
@@ -1081,6 +1576,7 @@ export function renderMatch(
       flashing: Boolean(fx && fx.flashTicks[0] > 0),
     },
     {
+      side: 1,
       fighter: state.fighters[1],
       label: '2P',
       labelOffsetY: labelsOverlap ? -18 : 0,
@@ -1091,7 +1587,17 @@ export function renderMatch(
   drawOrder.sort((a, b) => a.fighter.z - b.fighter.z);
 
   for (const item of drawOrder) {
-    drawFighter(ctx, item.fighter, item.label, item.labelOffsetY, item.sheet, item.flashing);
+    drawFighter(
+      ctx,
+      item.fighter,
+      item.label,
+      item.labelOffsetY,
+      item.sheet,
+      item.flashing,
+      fx?.recoils[item.side],
+      fx?.bounces[item.side],
+      fx?.koVisual && fx.koVisual.loser === item.side ? fx.koVisual : null,
+    );
   }
 
   drawProjectiles(ctx, state, assets.effects);
@@ -1100,8 +1606,8 @@ export function renderMatch(
   }
   ctx.restore();
 
-  // Soft, brief full-screen flash on heavy hit / KO (respects screenShake setting)
-  if (fx && fx.screenFlashTicks > 0) {
+  // Soft, brief full-screen flash on heavy hit / KO (respects screenShake & reducedMotion)
+  if (fx && !fx.reducedMotion && fx.screenFlashTicks > 0) {
     const alpha = (fx.screenFlashTicks / Math.max(1, fx.screenFlashMax)) * 0.22;
     ctx.fillStyle = `rgba(255, 248, 224, ${alpha.toFixed(3)})`;
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
