@@ -31,7 +31,7 @@ import {
 import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
 import type { VerifiedChallengeCard } from './serverFighterSource.ts';
 import { loadFeedbackSettings, saveFeedbackSettings } from './settings.ts';
-import { runMatchSettlement } from './settlement.ts';
+import { PendingSettlementQueue, runMatchSettlement } from './settlement.ts';
 import { getSheetRenderScale, loadCharacterSprite, loadEffects } from './sprites.ts';
 import { TouchInput } from './touch.ts';
 
@@ -298,6 +298,31 @@ async function main(): Promise<void> {
     btnRetrySync.style.display = retry ? 'inline-block' : 'none';
   }
 
+  const pendingSettlements = new PendingSettlementQueue();
+  const pendingSettlementBanner = document.getElementById('pending-settlement-banner') as HTMLDivElement;
+  const pendingSettlementMsg = document.getElementById('pending-settlement-msg') as HTMLSpanElement;
+  const pendingSettlementRetryBtn = document.getElementById('btn-retry-settlement') as HTMLButtonElement;
+  pendingSettlementRetryBtn.addEventListener('click', () => {
+    void pendingSettlements.retryAll();
+  });
+
+  function renderPendingSettlementBanner(): void {
+    const items = pendingSettlements.list();
+    const activelyFighting =
+      activeView === 'battle' && matchState !== null && matchState.winner === null;
+    if (items.length === 0 || activelyFighting) {
+      pendingSettlementBanner.style.display = 'none';
+      return;
+    }
+    const latest = items[items.length - 1]!;
+    pendingSettlementMsg.textContent =
+      items.length === 1
+        ? `有 1 場對戰經驗尚未結算：${latest.lastError}`
+        : `有 ${items.length} 場對戰經驗尚未結算（最新：${latest.lastError}）`;
+    pendingSettlementBanner.style.display = 'flex';
+  }
+  pendingSettlements.onChange(renderPendingSettlementBanner);
+
   function clearNetworkError(): void {
     networkBanner.style.display = 'none';
     authExpiredBanner.style.display = 'none';
@@ -380,13 +405,17 @@ async function main(): Promise<void> {
     if (next !== 'battle') {
       if (combatClock.isKoActive()) {
         combatClock.skipKo(true);
-        pendingSettlementReveal = false;
-        settlementPanel.classList.remove('visible');
       }
+      settlementPanel.classList.remove('visible');
       setInBattleClass(false);
       sound.suspend();
     } else if (matchState !== null) {
       setInBattleClass(true);
+      arenaWrap.style.display = 'flex';
+      if (matchState.winner !== null && combatClock.isBannerReady(matchState)) {
+        pendingSettlementReveal = false;
+        settlementPanel.classList.add('visible');
+      }
     }
     activeView = next;
     for (const id of ['home', 'scan', 'battle'] as ViewId[]) {
@@ -396,6 +425,7 @@ async function main(): Promise<void> {
     if (next === 'battle') {
       syncBattlePickers();
     }
+    renderPendingSettlementBanner();
   }
 
   function renderDetail(f: OwnedFighter | null): void {
@@ -628,6 +658,9 @@ async function main(): Promise<void> {
     activeServerMatchId = null;
     activeChallengeCard = challengeCard;
     matchGeneration += 1;
+    const startGen = matchGeneration;
+    // Clear previous match BEFORE any async await so the rAF loop cannot tick/KO the old match
+    matchState = null;
     combatClock.reset();
     recordedInputs = [];
     settledThisMatch = false;
@@ -647,12 +680,14 @@ async function main(): Promise<void> {
     } else if (serverSource) {
       try {
         const started = await serverSource.startCpuMatch(p1.id, rule, challengeCard ?? undefined);
+        if (startGen !== matchGeneration) return;
         clearNetworkError();
         activeServerMatchId = started.matchId;
         seed = started.seed;
         p1Config = { fighter: started.fighters[0].fighter as OwnedFighter, level: started.fighters[0].level };
         p2Config = { fighter: started.fighters[1].fighter as OwnedFighter, level: started.fighters[1].level };
       } catch (err) {
+        if (startGen !== matchGeneration) return;
         const msg = err instanceof Error ? err.message : String(err);
         battleSetupMsg.textContent = msg;
         showNetworkError(msg, () => startBattle(challengeCard), err);
@@ -660,6 +695,7 @@ async function main(): Promise<void> {
       }
     } else if (import.meta.env.DEV) {
       const { generateRandomCpuFighter } = await import('./fighterSource.ts');
+      if (startGen !== matchGeneration) return;
       p2Config = {
         fighter: generateRandomCpuFighter(matchSeed * 997 + Date.now()) as OwnedFighter,
         level: p1Config.level,
@@ -672,6 +708,7 @@ async function main(): Promise<void> {
 
     arenaWrap.style.display = 'flex';
     setInBattleClass(true);
+    combatClock.reset();
     hitFx = createHitFxState();
     sound.unlock();
     sound.play('matchStart');
@@ -680,6 +717,7 @@ async function main(): Promise<void> {
       seed,
     });
     matchSeed += 1;
+    renderPendingSettlementBanner();
 
     // Request fullscreen on mobile/touch viewports when available (non-blocking)
     if (window.matchMedia('(pointer: coarse)').matches && document.documentElement.requestFullscreen) {
@@ -741,6 +779,7 @@ async function main(): Promise<void> {
         refreshCollection,
         clearNetworkError,
         showNetworkError,
+        pendingQueue: pendingSettlements,
         onPvpUi: (snap) => {
           settlementTitle.textContent = snap.winnerText;
           settlementDetail.textContent = '本機雙人對戰不計算經驗值。';
@@ -926,9 +965,10 @@ async function main(): Promise<void> {
     arenaWrap.style.display = 'none';
     setInBattleClass(false);
     sound.suspend();
+    renderPendingSettlementBanner();
   });
 
-  // Allow skipping KO finish slowmo after 500ms lockout by tapping canvas, touch Attack, or fresh Attack keydown
+  // Allow skipping KO finish slowmo after 900ms lockout by tapping canvas, touch Attack, or fresh Attack keydown
   const trySkipKo = (): void => {
     if (activeView === 'battle' && matchState !== null && combatClock.isKoActive()) {
       combatClock.skipKo();
@@ -1085,13 +1125,14 @@ async function main(): Promise<void> {
           playBattleAudio(sound, prevState, matchState, events);
 
           if (matchState.winner !== null) {
+            renderPendingSettlementBanner();
             void settleBattleIfNeeded(matchState);
           }
 
           touch.updateSpecialLabels(matchState.fighters[0]);
 
-          // Freeze immediately on impact frame so hitstop starts cleanly
-          if (hitstopMs > 0) break;
+          // Freeze immediately on impact or match end so hitstop / KO sequence starts cleanly
+          if (matchState.winner !== null || hitstopMs > 0) break;
         } else {
           matchState = step(matchState, [0, 0]);
           touch.updateSpecialLabels(matchState.fighters[0]);

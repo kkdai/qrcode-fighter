@@ -1,4 +1,4 @@
-import { ACTIONS, getSpecial } from '../sim/index.ts';
+import { ACTIONS, CHAR_HEIGHT, PROJECTILE_HIT_X, getSpecial } from '../sim/index.ts';
 import type { FighterState, MatchState, Side } from '../sim/index.ts';
 
 export type ImpactLevel = 'block' | 'light' | 'medium' | 'heavy' | 'knockdown' | 'ko';
@@ -246,28 +246,75 @@ export function deriveImpactEvents(prev: MatchState, next: MatchState): ImpactEv
     let zone: ImpactZone = classifyNormalZone(pA, pV);
     let multiHit = false;
 
-    // 1. Check if an armed trap from attacker triggered on this tick
-    const triggeredTrap = prev.traps.find((t) => {
-      if (t.owner !== attacker || t.armRemaining > 0 || t.life <= 1) return false;
-      const stillExists = next.traps.some(
-        (nt) => nt.owner === t.owner && nt.castId === t.castId && nt.x === t.x && nt.z === t.z,
-      );
-      if (stillExists) return false;
-      return Math.abs(pV.x - t.x) <= t.rx + 2500 && Math.abs(pV.z - t.z) <= t.rz + 2500;
-    });
+    // Detect whether attacker actually connected a melee/lunge/area/grab hit on this tick
+    const pASpecial =
+      pA.action === 'special' && pA.specialSlot !== null
+        ? getSpecial(pA.characterId, pA.specialSlot)
+        : null;
+    const nASpecial =
+      nA.action === 'special' && nA.specialSlot !== null
+        ? getSpecial(nA.characterId, nA.specialSlot)
+        : null;
+    const activeSp = nASpecial ?? pASpecial;
+    const isNonMeleeSpecial = activeSp?.kind === 'projectile' || activeSp?.kind === 'trap';
 
-    // 2. Check if a projectile from attacker hit on this tick
-    const hitProj = !triggeredTrap
-      ? prev.projectiles.find((p) => {
-          if (p.owner !== attacker || p.life <= 1) return false;
-          const stillExists = next.projectiles.some(
-            (np) => np.owner === p.owner && np.castId === p.castId && np.slot === p.slot && np.life === p.life - 1,
+    const meleeConnected =
+      !isNonMeleeSpecial &&
+      ((nA.hasHit && !pA.hasHit) ||
+        (nA.specialSegmentHit !== pA.specialSegmentHit && nA.specialSegmentHit > 0) ||
+        (pA.grabHit && !nA.grabHit));
+
+    // 1. Check if an armed (or arming->armed this tick: armRemaining <= 1) trap from attacker triggered
+    const triggeredTrap = !meleeConnected
+      ? prev.traps.find((t) => {
+          if (t.owner !== attacker || t.armRemaining > 1 || (t.armRemaining === 0 && t.life <= 1)) {
+            return false;
+          }
+          const stillExists = next.traps.some(
+            (nt) => nt.owner === t.owner && nt.castId === t.castId && nt.x === t.x && nt.z === t.z,
           );
           if (stillExists) return false;
-          const predX = p.x + p.vx;
-          return Math.abs(pV.x - predX) <= 4500 && Math.abs(pV.z - p.z) <= p.zHalf + 2500;
+          const hitPrev =
+            Math.abs(pV.x - t.x) <= t.rx + 2500 &&
+            Math.abs(pV.z - t.z) <= t.rz + 2500 &&
+            pV.y <= CHAR_HEIGHT;
+          const hitNext =
+            Math.abs(nV.x - t.x) <= t.rx + 2500 &&
+            Math.abs(nV.z - t.z) <= t.rz + 2500 &&
+            nV.y <= CHAR_HEIGHT;
+          return hitPrev || hitNext;
         })
       : undefined;
+
+    // 2. Check if an existing projectile from attacker hit on this tick
+    const hitProj =
+      !meleeConnected && !triggeredTrap
+        ? prev.projectiles.find((p) => {
+            if (p.owner !== attacker || p.life <= 1) return false;
+            const stillExists = next.projectiles.some(
+              (np) =>
+                np.owner === p.owner &&
+                np.castId === p.castId &&
+                np.slot === p.slot &&
+                np.life === p.life - 1,
+            );
+            if (stillExists) return false;
+            const predX = p.x + p.vx;
+            const hitX = Math.min(Math.abs(pV.x - predX), Math.abs(nV.x - predX));
+            const hitZ = Math.min(Math.abs(pV.z - p.z), Math.abs(nV.z - p.z));
+            return hitX <= PROJECTILE_HIT_X + 2500 && hitZ <= p.zHalf + 2500;
+          })
+        : undefined;
+
+    // 3. Check if a projectile was spawned AND hit point-blank on this exact tick
+    const sameTickProjSpecial =
+      !meleeConnected && !triggeredTrap && !hitProj && activeSp?.kind === 'projectile'
+        ? activeSp
+        : null;
+    const sameTickTrapSpecial =
+      !meleeConnected && !triggeredTrap && !hitProj && !sameTickProjSpecial && activeSp?.kind === 'trap'
+        ? activeSp
+        : null;
 
     if (triggeredTrap) {
       source = 'trap';
@@ -281,18 +328,23 @@ export function deriveImpactEvents(prev: MatchState, next: MatchState): ImpactEv
       const sp = getSpecial(hitProj.characterId, hitProj.slot);
       zone = classifySpecialZone(hitProj.characterId, hitProj.slot);
       multiHit = (sp.count ?? 1) > 1;
+    } else if (sameTickProjSpecial) {
+      source = 'projectile';
+      dir = nA.facing;
+      power = sameTickProjSpecial.power;
+      zone = classifySpecialZone(sameTickProjSpecial.characterId, sameTickProjSpecial.slot);
+      multiHit = (sameTickProjSpecial.count ?? 1) > 1;
+    } else if (sameTickTrapSpecial) {
+      source = 'trap';
+      dir = nA.facing;
+      power = sameTickTrapSpecial.power;
+      zone = 'low';
     } else {
       source = 'melee';
-      if (pA.action === 'special' && pA.specialSlot !== null) {
-        const sp = getSpecial(pA.characterId, pA.specialSlot);
-        power = sp.power;
-        zone = classifySpecialZone(pA.characterId, pA.specialSlot);
-        multiHit = (sp.hits ?? 1) > 1;
-      } else if (nA.action === 'special' && nA.specialSlot !== null) {
-        const sp = getSpecial(nA.characterId, nA.specialSlot);
-        power = sp.power;
-        zone = classifySpecialZone(nA.characterId, nA.specialSlot);
-        multiHit = (sp.hits ?? 1) > 1;
+      if (activeSp) {
+        power = activeSp.power;
+        zone = classifySpecialZone(activeSp.characterId, activeSp.slot);
+        multiHit = (activeSp.hits ?? 1) > 1;
       } else {
         const act = pA.action in ACTIONS ? ACTIONS[pA.action] : null;
         power = act?.power ?? 40;
@@ -345,7 +397,7 @@ export const FIXED_STEP_MS = 1000 / 60;
 export const KO_SLOWMO_MS = 1000;
 export const KO_SLOWMO_SCALE = 0.25;
 export const KO_RECOVER_MS = 320;
-export const KO_SKIP_LOCKOUT_MS = 500;
+export const KO_SKIP_LOCKOUT_MS = 900;
 export const KO_ZOOM_RAMP_MS = 150;
 
 export type KoPhase = 'none' | 'hitstop' | 'slowmo' | 'recover' | 'done';

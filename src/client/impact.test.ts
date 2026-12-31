@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_QR_HASH, generateFighter } from '../gen/generate.ts';
+import type { CharacterId, MoveSlot } from '../gen/types.ts';
 import {
   INPUT_ATTACK,
   INPUT_DEFEND,
   INPUT_JUMP,
   INPUT_RIGHT,
+  SPECIALS,
+  STAGE_MAX_X,
   cpuInput,
   createMatch,
   hashState,
@@ -23,13 +26,15 @@ import {
 } from './impact.ts';
 import { KeyboardInput } from './input.ts';
 import {
+  KO_BODY_HALF_W,
+  clampKoVisualX,
   computeFighterVisualTransform,
   createHitFxState,
   recordHitFx,
   tickHitFx,
 } from './render.ts';
 import { ApiClientError } from './serverFighterSource.ts';
-import { runMatchSettlement } from './settlement.ts';
+import { PendingSettlementQueue, runMatchSettlement } from './settlement.ts';
 import { TouchInput } from './touch.ts';
 
 const TEST_SECRET = 'impact-test-secret';
@@ -382,14 +387,17 @@ describe('time-based hitstop, 60/120Hz parity, input buffering & KO sequence', (
     expect(slowmoFxSteps).toBeGreaterThanOrEqual(12);
     expect(slowmoFxSteps).toBeLessThanOrEqual(18);
 
-    // Skip is locked out for the first 500ms, then skips immediately
+    // Skip is locked out for the first 900ms, then skips immediately
+    expect(KO_SKIP_LOCKOUT_MS).toBe(900);
     const skipClock = new CombatClock();
     skipClock.triggerKoSequence(1);
     expect(skipClock.skipKo()).toBe(false);
-    skipClock.advance(KO_SKIP_LOCKOUT_MS - 50);
+    skipClock.advance(550);
+    expect(skipClock.skipKo()).toBe(false);
+    skipClock.advance(300); // 850ms total
     expect(skipClock.skipKo()).toBe(false);
     expect(skipClock.isBannerReady(koState)).toBe(false);
-    skipClock.advance(60);
+    skipClock.advance(60); // 910ms total
     expect(skipClock.skipKo()).toBe(true);
     expect(skipClock.isBannerReady(koState)).toBe(true);
     expect(skipClock.isKoActive()).toBe(false);
@@ -625,7 +633,7 @@ describe('time-based hitstop, 60/120Hz parity, input buffering & KO sequence', (
         },
         clearNetworkError: () => {},
         showNetworkError: (_msg, retry) => {
-          manualRetry = retry;
+          manualRetry = retry ?? null;
         },
         onSuccessUi: () => {
           uiUpdated += 1;
@@ -657,5 +665,333 @@ describe('time-based hitstop, 60/120Hz parity, input buffering & KO sequence', (
     expect(submitted[2]).toEqual({ matchId: 'match-orig', inputs: [1, 2, 16] });
     expect(refreshed).toBe(1);
     expect(uiUpdated).toBe(0);
+  });
+
+  it('A: clamps KO launch visual X inside [KO_BODY_HALF_W, 800-KO_BODY_HALF_W] on both left and right walls', () => {
+    // Right wall: baseSx = 752, knocked rightward +65px -> must stay <= 752 (body right <= 800)
+    const rightClamped = clampKoVisualX(752, 65);
+    expect(rightClamped + KO_BODY_HALF_W).toBeLessThanOrEqual(800);
+    expect(rightClamped - KO_BODY_HALF_W).toBeGreaterThanOrEqual(0);
+
+    // Left wall: baseSx = 48, knocked leftward -65px -> must stay >= 48 (body left >= 0)
+    const leftClamped = clampKoVisualX(48, -65);
+    expect(leftClamped - KO_BODY_HALF_W).toBeGreaterThanOrEqual(0);
+    expect(leftClamped + KO_BODY_HALF_W).toBeLessThanOrEqual(800);
+
+    // Full KO launch simulation against both walls stays within bounds
+    const base = makeBaseMatch();
+    for (const wall of ['left', 'right'] as const) {
+      const fx = createHitFxState();
+      const xV = wall === 'left' ? 0 : STAGE_MAX_X;
+      const xA = wall === 'left' ? 5000 : STAGE_MAX_X - 5000;
+      const prev: MatchState = {
+        ...base,
+        fighters: [
+          { ...base.fighters[0], x: xA, facing: wall === 'left' ? -1 : 1, action: 'jab3' },
+          { ...base.fighters[1], x: xV, facing: wall === 'left' ? 1 : -1, hp: 30 },
+        ],
+      };
+      const next: MatchState = {
+        ...prev,
+        tick: prev.tick + 1,
+        fighters: [
+          prev.fighters[0],
+          { ...prev.fighters[1], hp: 0, action: 'ko' },
+        ],
+        winner: 0,
+        endReason: 'ko',
+      };
+      recordHitFx(fx, prev, next, { screenShake: true, haptics: false });
+      expect(fx.koVisual).not.toBeNull();
+      for (let t = 0; t < 40; t += 1) {
+        tickHitFx(fx);
+        const baseSx = 48 + (xV / STAGE_MAX_X) * (800 - 96);
+        const sx = clampKoVisualX(baseSx, fx.koVisual!.xPx);
+        expect(sx - KO_BODY_HALF_W).toBeGreaterThanOrEqual(0);
+        expect(sx + KO_BODY_HALF_W).toBeLessThanOrEqual(800);
+      }
+    }
+  });
+
+  it('B: PendingSettlementQueue keeps multiple failed settlements across clearNetworkError and drops only succeeded or permanent errors', async () => {
+    const queue = new PendingSettlementQueue();
+    let failM1 = true;
+    let clearCalled = 0;
+    let refreshed = 0;
+
+    const dummyRes = {
+      gainedXp: 100,
+      oldLevel: 1,
+      newLevel: 2,
+      oldStats: { hp: 900, atk: 100, def: 100 },
+      newStats: { hp: 950, atk: 110, def: 110 },
+      fighter: {
+        ...generateFighter(SAMPLE_QR_HASH, TEST_SECRET),
+        id: 'p1',
+        playerId: 'player-1',
+        qrHash: SAMPLE_QR_HASH,
+        level: 2,
+        xp: 0,
+      },
+    };
+
+    const makeHooks = (submitServer: (id: string, inputs: Input[]) => Promise<typeof dummyRes>) => ({
+      isCurrentMatch: () => false,
+      submitServer,
+      submitLocal: async () => dummyRes,
+      refreshCollection: async () => {
+        refreshed += 1;
+      },
+      clearNetworkError: () => {
+        clearCalled += 1;
+      },
+      pendingQueue: queue,
+      onSuccessUi: () => {},
+      onRetryingUi: () => {},
+      onErrorUi: () => {},
+      onPvpUi: () => {},
+    });
+
+    // Match 1 fails transiently -> queued
+    await runMatchSettlement(
+      {
+        gen: 1,
+        mode: 'cpu',
+        p1Id: 'p1',
+        serverMatchId: 'm-1',
+        recordedInputs: [1, 16],
+        outcome: 'win',
+        winnerText: '1P 獲勝！',
+        outcomeLabel: '勝利',
+      },
+      makeHooks(async () => {
+        if (failM1) throw new Error('offline');
+        return dummyRes;
+      }),
+    );
+
+    // Match 2 also fails transiently -> both queued independently
+    await runMatchSettlement(
+      {
+        gen: 2,
+        mode: 'cpu',
+        p1Id: 'p1',
+        serverMatchId: 'm-2',
+        recordedInputs: [2, 16],
+        outcome: 'win',
+        winnerText: '1P 獲勝！',
+        outcomeLabel: '勝利',
+      },
+      makeHooks(async () => {
+        throw new Error('503 temporary');
+      }),
+    );
+
+    // Match 3 fails with permanent match_expired (410) -> NOT kept in queue and NO retry callback passed
+    let permanentRetryArg: (() => Promise<void>) | undefined = async () => {};
+    await runMatchSettlement(
+      {
+        gen: 3,
+        mode: 'cpu',
+        p1Id: 'p1',
+        serverMatchId: 'm-3',
+        recordedInputs: [3],
+        outcome: 'loss',
+        winnerText: '2P 獲勝！',
+        outcomeLabel: '敗北',
+      },
+      {
+        ...makeHooks(async () => {
+          throw new ApiClientError('match_expired', 410);
+        }),
+        showNetworkError: (_msg, retry) => {
+          permanentRetryArg = retry;
+        },
+      },
+    );
+    expect(permanentRetryArg).toBeUndefined();
+
+    expect(queue.size()).toBe(2);
+    expect(queue.list().map((e) => e.id)).toEqual(['m-1', 'm-2']);
+
+    // Retry when m-1 recovers but m-2 still fails -> only m-1 removed, m-2 preserved
+    failM1 = false;
+    await queue.retryAll();
+    expect(queue.size()).toBe(1);
+    expect(queue.list()[0]!.id).toBe('m-2');
+    expect(refreshed).toBe(1);
+    expect(clearCalled).toBe(1);
+  });
+
+  it('C: table-driven check over ALL 6 characters projectile & trap specials (point-blank, arming-tick trap with idle caster, simultaneous melee)', () => {
+    const baseFighter = generateFighter(SAMPLE_QR_HASH, TEST_SECRET);
+
+    const projectileCases: Array<{ cid: CharacterId; slot: MoveSlot; name: string }> = [];
+    const trapCases: Array<{ cid: CharacterId; slot: MoveSlot; name: string }> = [];
+
+    for (const cid of [0, 1, 2, 3, 4, 5] as const) {
+      for (const sp of SPECIALS[cid]) {
+        if (sp.kind === 'projectile') projectileCases.push({ cid, slot: sp.slot, name: sp.name });
+        if (sp.kind === 'trap') trapCases.push({ cid, slot: sp.slot, name: sp.name });
+      }
+    }
+    expect(projectileCases.length).toBeGreaterThanOrEqual(8);
+    expect(trapCases.length).toBeGreaterThanOrEqual(2);
+
+    // 1. Every projectile special point-blank (same-tick spawn & hit) -> source === 'projectile', NO attacker bounce
+    for (const tc of projectileCases) {
+      const fA = { ...baseFighter, characterId: tc.cid, moves: [tc.slot, 0, 1] as [MoveSlot, MoveSlot, MoveSlot] };
+      let st = createMatch({
+        fighters: [
+          { fighter: fA, level: 10 },
+          { fighter: baseFighter, level: 10 },
+        ],
+        seed: 11,
+      });
+      // Place point-blank so spawned projectile hits on exact spawn tick
+      st = {
+        ...st,
+        fighters: [
+          { ...st.fighters[0], x: 38000, facing: 1 },
+          { ...st.fighters[1], x: 41000, facing: -1 },
+        ],
+      };
+
+      // Cast slot 0 special (INPUT_DEFEND | INPUT_RIGHT | INPUT_ATTACK)
+      let hitEvent = null;
+      let hitPrev = st;
+      let hitNext = st;
+      for (let t = 0; t < 40; t += 1) {
+        const inA = t === 0 ? INPUT_DEFEND | INPUT_RIGHT | INPUT_ATTACK : 0;
+        const prev = st;
+        st = step(st, [inA, 0]);
+        if (st.fighters[1].hp < prev.fighters[1].hp) {
+          const evs = deriveImpactEvents(prev, st);
+          hitEvent = evs[0] ?? null;
+          hitPrev = prev;
+          hitNext = st;
+          break;
+        }
+      }
+      expect(hitEvent, `projectile ${tc.name} should hit point-blank`).not.toBeNull();
+      expect(hitEvent!.source, `projectile ${tc.name} source`).toBe('projectile');
+      const fx = createHitFxState();
+      recordHitFx(fx, hitPrev, hitNext, { screenShake: true, haptics: false }, [hitEvent!]);
+      expect(fx.bounces[0].active, `projectile ${tc.name} must not bounce attacker`).toBe(false);
+    }
+
+    // 2. Every trap special stepped on at the exact tick armRemaining transitions 1 -> 0 while caster is idle
+    for (const tc of trapCases) {
+      const fA = { ...baseFighter, characterId: tc.cid, moves: [tc.slot, 0, 1] as [MoveSlot, MoveSlot, MoveSlot] };
+      let st = createMatch({
+        fighters: [
+          { fighter: fA, level: 10 },
+          { fighter: baseFighter, level: 10 },
+        ],
+        seed: 12,
+      });
+      const sp = SPECIALS[tc.cid][tc.slot];
+      const trapX = 30000 + (sp.offset ?? 0);
+      st = {
+        ...st,
+        fighters: [
+          { ...st.fighters[0], x: 30000, facing: 1 },
+          { ...st.fighters[1], x: trapX, facing: -1 },
+        ],
+      };
+
+      // Cast trap, then wait while caster returns to idle and trap arms & triggers immediately
+      let hitEvent = null;
+      let hitPrev = st;
+      let hitNext = st;
+      for (let t = 0; t < 80; t += 1) {
+        const inA = t === 0 ? INPUT_DEFEND | INPUT_RIGHT | INPUT_ATTACK : 0;
+        const prev = st;
+        st = step(st, [inA, 0]);
+        if (st.fighters[1].hp < prev.fighters[1].hp) {
+          const evs = deriveImpactEvents(prev, st);
+          hitEvent = evs[0] ?? null;
+          hitPrev = prev;
+          hitNext = st;
+          break;
+        }
+      }
+      expect(hitEvent, `trap ${tc.name} should trigger on arming tick`).not.toBeNull();
+      expect(hitEvent!.source, `trap ${tc.name} source`).toBe('trap');
+      const fx = createHitFxState();
+      recordHitFx(fx, hitPrev, hitNext, { screenShake: true, haptics: false }, [hitEvent!]);
+      expect(fx.bounces[0].active, `trap ${tc.name} must not bounce attacker`).toBe(false);
+    }
+
+    // 3. Simultaneous melee jab while an unarmed trap is on screen -> source === 'melee', attacker DOES bounce
+    {
+      let st = makeBaseMatch();
+      st = {
+        ...st,
+        fighters: [
+          { ...st.fighters[0], x: 38000, facing: 1 },
+          { ...st.fighters[1], x: 42000, facing: -1 },
+        ],
+        traps: [
+          {
+            owner: 0,
+            castId: 99,
+            characterId: 2,
+            slot: 2,
+            x: 60000,
+            z: st.fighters[1].z,
+            facing: 1,
+            armRemaining: 10,
+            life: 200,
+            rx: 3000,
+            rz: 2000,
+            power: 60,
+            atk: 100,
+            effect: { type: 'stun', ticks: 40 },
+          },
+        ],
+      };
+      let hitEvent = null;
+      let hitPrev = st;
+      let hitNext = st;
+      for (let t = 0; t < 10; t += 1) {
+        const prev = st;
+        st = step(st, [t === 0 ? INPUT_ATTACK : 0, 0]);
+        if (st.fighters[1].hp < prev.fighters[1].hp) {
+          const evs = deriveImpactEvents(prev, st);
+          hitEvent = evs[0] ?? null;
+          hitPrev = prev;
+          hitNext = st;
+          break;
+        }
+      }
+      expect(hitEvent).not.toBeNull();
+      expect(hitEvent!.source).toBe('melee');
+      const fx = createHitFxState();
+      recordHitFx(fx, hitPrev, hitNext, { screenShake: true, haptics: false }, [hitEvent!]);
+      expect(fx.bounces[0].active).toBe(true);
+    }
+  });
+
+  it('E: resetting CombatClock after async startBattle guarantees fresh KO sequence (never stuck in done)', () => {
+    const base = makeBaseMatch();
+    const clock = new CombatClock();
+    const koState: MatchState = { ...base, winner: 0, endReason: 'ko' };
+
+    // Simulate old match triggering KO during async startBattle before reset
+    clock.triggerKoSequence(1);
+    for (let i = 0; i < 120; i += 1) clock.advance(1000 / 60);
+    expect(clock.getKoPhase()).toBe('done');
+    expect(clock.isBannerReady(koState)).toBe(true);
+
+    // Without reset(), triggerKoSequence on a new match would be a no-op and banner would show immediately!
+    clock.triggerKoSequence(0);
+    expect(clock.getKoPhase()).toBe('done');
+
+    // With reset() right before assigning the new matchState, KO sequence always plays in full
+    clock.reset();
+    clock.triggerKoSequence(0);
+    expect(clock.getKoPhase()).toBe('hitstop');
+    expect(clock.isBannerReady(koState)).toBe(false);
   });
 });

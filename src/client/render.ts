@@ -900,6 +900,14 @@ export function computeFighterVisualTransform(
   return { offsetX, offsetY, angleRad, scaleX, scaleY };
 }
 
+/** Safe horizontal margin (px) so lying KO/fall sprite body never clips outside [0, CANVAS_W]. */
+export const KO_BODY_HALF_W = 48;
+
+/** Clamps a KO fighter's visual screen X (including launch displacement) strictly inside the stage. */
+export function clampKoVisualX(baseSx: number, xPx: number): number {
+  return Math.max(KO_BODY_HALF_W, Math.min(CANVAS_W - KO_BODY_HALF_W, baseSx + xPx));
+}
+
 function drawFighter(
   ctx: CanvasRenderingContext2D,
   f: FighterState,
@@ -913,9 +921,8 @@ function drawFighter(
 ): void {
   const { sx: baseSx, sy: baseSy, groundY } = worldToScreen(f.x, f.y, f.z);
   const koAirborne = Boolean(koVisual && !koVisual.landed && f.action === 'ko');
-  const koOffsetX = koVisual && f.action === 'ko' ? koVisual.xPx : 0;
+  const sx = koVisual && f.action === 'ko' ? clampKoVisualX(baseSx, koVisual.xPx) : baseSx;
   const koOffsetY = koAirborne && koVisual ? -koVisual.yPx : 0;
-  const sx = baseSx + koOffsetX;
   const sy = baseSy + koOffsetY;
   const renderFighter: FighterState = koAirborne && koVisual
     ? { ...f, action: 'fall', actionTick: Math.min(2, Math.floor(koVisual.ticks / 4)) }
@@ -1481,7 +1488,7 @@ function updateCamera(fx: HitFxState, state: MatchState): void {
     const loserPos = fx.koLoser === 0 ? posA : posB;
     const koOffX = fx.koVisual && fx.koVisual.loser === fx.koLoser ? fx.koVisual.xPx : 0;
     const koOffY = fx.koVisual && fx.koVisual.loser === fx.koLoser && !fx.koVisual.landed ? -fx.koVisual.yPx : 0;
-    const focusX = loserPos.sx + koOffX;
+    const focusX = clampKoVisualX(loserPos.sx, koOffX);
     const focusY = loserPos.sy + koOffY - 44;
     rawCamX = rawCamX + (focusX - rawCamX) * fx.koZoomWeight;
     rawCamY = rawCamY + (focusY - rawCamY) * fx.koZoomWeight;
