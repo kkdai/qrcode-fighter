@@ -68,3 +68,9 @@ GEN_SECRET="s" npm run gen -- "任意文字" --level 15  # M0 CLI
 ### Firestore Emulator 測試
 
 設定 `FIRESTORE_EMULATOR_HOST`（例如 `127.0.0.1:8088`）後執行 `npm test`，會自動以 FirestoreStore 跑同一套儲存層合約測試；未設定時該組測試自動略過。
+
+## 授權
+
+程式碼、角色圖與音效以 [MIT](LICENSE) 授權釋出。
+
+想做這個遊戲的起點是 [html5-lf2](https://github.com/s911415/html5-lf2)，但本專案是重新撰寫的，沒有使用它的程式碼，也沒有使用《小朋友齊打交 2》的角色、圖片或音效。
