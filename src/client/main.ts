@@ -30,7 +30,7 @@ import {
   tickHitFx,
 } from './render.ts';
 import type { FeedbackSettings, HitFxState, RenderAssets } from './render.ts';
-import { FrameRateMonitor } from './stage.ts';
+import { FrameRateMonitor, loadStageAssets, waitForStageAssets } from './stage.ts';
 import {
   CameraQrScanner,
   decodeQrFromImageFile,
@@ -40,7 +40,7 @@ import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
 import type { VerifiedChallengeCard } from './serverFighterSource.ts';
 import { loadFeedbackSettings, saveFeedbackSettings } from './settings.ts';
 import { PendingSettlementQueue, runMatchSettlement } from './settlement.ts';
-import { getSheetRenderScale, loadCharacterSprite, loadEffects } from './sprites.ts';
+import { drawIdlePreview, loadCharacterSprite, loadEffects } from './sprites.ts';
 import { TouchInput } from './touch.ts';
 
 type ViewId = 'home' | 'scan' | 'battle';
@@ -48,29 +48,16 @@ type LevelRule = 'free' | 'fair';
 
 const MAX_FRAME_DT_MS = 100;
 
-function drawFighterThumb(canvas: HTMLCanvasElement, fighter: Fighter, scale: number): void {
+function drawFighterThumb(canvas: HTMLCanvasElement, fighter: Fighter, cssW: number, cssH: number): void {
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  void loadCharacterSprite(fighter.characterId, fighter.paletteId).then((sheet) => {
-    const act = sheet.meta.actions.idle;
-    const rect = act?.frames[0];
-    if (!act || !rect) return;
-    const effScale = scale * (getSheetRenderScale(sheet.meta) / 1.2);
+  if (ctx) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(
-      sheet.canvas,
-      rect.x,
-      rect.y,
-      rect.w,
-      rect.h,
-      canvas.width / 2 - act.anchor[0] * effScale,
-      canvas.height - 12 - act.anchor[1] * effScale,
-      rect.w * effScale,
-      rect.h * effScale,
-    );
-  });
+  }
+  void loadCharacterSprite(fighter.characterId, fighter.paletteId)
+    .then((sheet) => {
+      drawIdlePreview(canvas, sheet, cssW, cssH);
+    })
+    .catch(() => {});
 }
 
 async function createFighterSource(
@@ -299,9 +286,12 @@ async function main(): Promise<void> {
     sheets: [null, null],
     effects: null,
   };
-  void loadEffects().then((fx) => {
-    assets.effects = fx;
-  });
+  void loadEffects()
+    .then((fx) => {
+      assets.effects = fx;
+    })
+    .catch(() => {});
+  void loadStageAssets();
 
   function updateBalanceBadge(): void {
     const bal = serverSource?.getBalance();
@@ -392,7 +382,7 @@ async function main(): Promise<void> {
     const gr = GROWTHS[verified.fighter.growthId];
     const st = statsAtLevel(verified.fighter, verified.level);
 
-    drawFighterThumb(challengePreviewCanvas, verified.fighter, 1.35);
+    drawFighterThumb(challengePreviewCanvas, verified.fighter, 140, 140);
     challengePreviewName.textContent = `挑戰對手：${ch.name} Lv.${verified.level}`;
     challengePreviewMeta.textContent = `定位：${ch.role} ｜ 配色 #${verified.fighter.paletteId} ｜ 成長：${gr.name}`;
     challengePreviewStats.textContent = `HP ${st.hp} / ATK ${st.atk} / DEF ${st.def}`;
@@ -464,7 +454,7 @@ async function main(): Promise<void> {
     const st = statsAtLevel(f, f.level);
     const need = f.level < MAX_LEVEL ? xpToNext(f.level) : 0;
 
-    drawFighterThumb(detailPreview, f, 1.5);
+    drawFighterThumb(detailPreview, f, 160, 160);
     detailName.textContent = `${ch.name} Lv.${f.level}`;
     detailMeta.textContent = `定位：${ch.role} ｜ 配色 #${f.paletteId} ｜ 成長：${gr.name} (${CURVE_SHORT_LABELS[gr.curve]}, +${gr.bonus.hp}%/+${gr.bonus.atk}%/+${gr.bonus.def}%)`;
     detailStats.textContent = `HP ${st.hp} / ATK ${st.atk} / DEF ${st.def}`;
@@ -503,7 +493,7 @@ async function main(): Promise<void> {
       const thumb = document.createElement('canvas');
       thumb.width = 96;
       thumb.height = 96;
-      drawFighterThumb(thumb, f, 0.95);
+      drawFighterThumb(thumb, f, 96, 96);
 
       const title = document.createElement('div');
       title.style.fontWeight = '700';
@@ -729,6 +719,9 @@ async function main(): Promise<void> {
       switchView('battle');
     }
 
+    await waitForStageAssets(3000);
+    if (startGen !== matchGeneration) return;
+
     arenaWrap.style.display = 'flex';
     setInBattleClass(true);
     combatClock.reset();
@@ -755,12 +748,16 @@ async function main(): Promise<void> {
         : '1P：WASD + F/G/H ｜ 2P：方向鍵 + J/K/L ｜ 特技：防+前/上/下+攻';
 
     assets.sheets = [null, null];
-    void loadCharacterSprite(p1Config.fighter.characterId, p1Config.fighter.paletteId).then((s) => {
-      assets.sheets[0] = s;
-    });
-    void loadCharacterSprite(p2Config.fighter.characterId, p2Config.fighter.paletteId).then((s) => {
-      assets.sheets[1] = s;
-    });
+    void loadCharacterSprite(p1Config.fighter.characterId, p1Config.fighter.paletteId)
+      .then((s) => {
+        assets.sheets[0] = s;
+      })
+      .catch(() => {});
+    void loadCharacterSprite(p2Config.fighter.characterId, p2Config.fighter.paletteId)
+      .then((s) => {
+        assets.sheets[1] = s;
+      })
+      .catch(() => {});
   }
 
   async function settleBattleIfNeeded(state: MatchState): Promise<void> {

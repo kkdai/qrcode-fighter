@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_QR_HASH, generateFighter } from '../gen/generate.ts';
-import { STAGE_MAX_X, STAGE_MAX_Z, createMatch } from '../sim/index.ts';
+import { createMatch } from '../sim/index.ts';
 import type { MatchState } from '../sim/index.ts';
 import {
   advanceAmbientTime,
@@ -13,12 +13,15 @@ import {
   STAGE_LOGICAL_W,
   computeCanvasResolution,
   computeLayerOffset,
-  computeWarmRimAlpha,
   doesLayerCoverX,
+  loadStageAssets,
+  resetStageAssetsForTest,
 } from './stage.ts';
+import type { StageBitmap } from './stage.ts';
 
 describe('night market stage parallax, HiDPI, auto-degrade & crowd reactions', () => {
-  it('covers full viewport across zoom 1.0..1.68 and all camX extremes for all 5 layers', () => {
+  it('covers full viewport across zoom 1.0..1.68 and all camX extremes for all 4 layers', () => {
+    expect(Object.keys(PARALLAX_FACTORS)).toEqual(['sky', 'near', 'ground', 'foreground']);
     const factors = Object.values(PARALLAX_FACTORS);
     const zooms = [1.0, 1.12, 1.3, 1.5, 1.6, 1.68];
 
@@ -109,15 +112,6 @@ describe('night market stage parallax, HiDPI, auto-degrade & crowd reactions', (
     expect(mon.isDegraded()).toBe(false);
   });
 
-  it('caps warm rim light alpha at <= 0.35 and scales with stall-lamp proximity', () => {
-    const underLampBack = computeWarmRimAlpha(29000, 0);
-    const frontFar = computeWarmRimAlpha(STAGE_MAX_X, STAGE_MAX_Z);
-
-    expect(underLampBack).toBeLessThanOrEqual(0.35);
-    expect(underLampBack).toBeGreaterThan(frontFar);
-    expect(frontFar).toBeGreaterThanOrEqual(0.08);
-  });
-
   it('triggers crowd jump on heavy hit, ~1.5s cheer on KO, and advances ambient time independently of state.tick', () => {
     const f = generateFighter(SAMPLE_QR_HASH, 'stage-test-secret');
     const base = createMatch({
@@ -168,5 +162,54 @@ describe('night market stage parallax, HiDPI, auto-degrade & crowd reactions', (
     fx.reducedMotion = true;
     advanceAmbientTime(fx, 200);
     expect(fx.animTimeMs).toBe(100);
+  });
+
+  it('retries only failed stage textures on subsequent loadStageAssets() calls without reloading succeeded ones', async () => {
+    const calls = new Map<string, number>();
+    let failTransient = true;
+
+    const fakeBitmap = (tag: string): StageBitmap =>
+      ({ width: 100, height: 100, tag }) as unknown as StageBitmap;
+
+    resetStageAssetsForTest(async (src) => {
+      calls.set(src, (calls.get(src) ?? 0) + 1);
+      if (failTransient && (src.endsWith('near.webp') || src.endsWith('crowd.webp'))) {
+        return null;
+      }
+      return fakeBitmap(src);
+    });
+
+    try {
+      // First load: 3 succeed, 2 fail
+      const first = await loadStageAssets();
+      expect(first.sky).not.toBeNull();
+      expect(first.ground).not.toBeNull();
+      expect(first.foreground).not.toBeNull();
+      expect(first.near).toBeNull();
+      expect(first.crowd).toBeNull();
+      expect(calls.get('./stage/sky.webp')).toBe(1);
+      expect(calls.get('./stage/near.webp')).toBe(1);
+      expect(calls.get('./stage/ground.webp')).toBe(1);
+      expect(calls.get('./stage/foreground.webp')).toBe(1);
+      expect(calls.get('./stage/crowd.webp')).toBe(1);
+
+      // Next match: transient failure cleared -> retries ONLY near & crowd
+      failTransient = false;
+      const second = await loadStageAssets();
+      expect(second.near).not.toBeNull();
+      expect(second.crowd).not.toBeNull();
+      expect(calls.get('./stage/sky.webp')).toBe(1);
+      expect(calls.get('./stage/ground.webp')).toBe(1);
+      expect(calls.get('./stage/foreground.webp')).toBe(1);
+      expect(calls.get('./stage/near.webp')).toBe(2);
+      expect(calls.get('./stage/crowd.webp')).toBe(2);
+
+      // Subsequent call once all 5 loaded: zero additional loads
+      await loadStageAssets();
+      expect(calls.get('./stage/near.webp')).toBe(2);
+      expect(calls.get('./stage/crowd.webp')).toBe(2);
+    } finally {
+      resetStageAssetsForTest();
+    }
   });
 });

@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import QRCode from 'qrcode';
 import { describe, expect, it } from 'vitest';
 import { generateFighter, qrHash, SAMPLE_QR_HASH, SAMPLE_QR_TEXT } from '../gen/generate.ts';
 import { applyXp, statsAtLevel, xpToNext, XP_DRAW, XP_LOSS, XP_WIN } from '../gen/growth.ts';
 import { INPUT_ATTACK, INPUT_DOWN, INPUT_LEFT, INPUT_RIGHT, INPUT_UP, createMatch, step } from '../sim/index.ts';
-import { decodePng } from '../../tools/spritegen/png.ts';
 import {
   DEV_GEN_SECRET,
   LocalFighterSource,
@@ -24,6 +24,81 @@ import {
 } from './scanner.ts';
 import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
 import { TouchInput, computeJoystickBits } from './touch.ts';
+
+function decodePng(buf: Buffer): { width: number; height: number; rgba: Uint8Array } {
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let colorType = 6;
+  const idats: Buffer[] = [];
+  let plte: Buffer | null = null;
+  while (offset < buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const type = buf.toString('ascii', offset + 4, offset + 8);
+    const data = buf.subarray(offset + 8, offset + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      colorType = data[9]!;
+    } else if (type === 'PLTE') {
+      plte = data;
+    } else if (type === 'IDAT') {
+      idats.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset += 12 + len;
+  }
+  const raw = inflateSync(Buffer.concat(idats));
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
+  const stride = width * bpp;
+  const recon = new Uint8Array(height * stride);
+  const paeth = (a: number, b: number, c: number): number => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < height; y += 1) {
+    const f = raw[y * (stride + 1)]!;
+    const srcOff = y * (stride + 1) + 1;
+    const dstOff = y * stride;
+    for (let x = 0; x < stride; x += 1) {
+      const a = x >= bpp ? recon[dstOff + x - bpp]! : 0;
+      const b = y > 0 ? recon[dstOff - stride + x]! : 0;
+      const c = x >= bpp && y > 0 ? recon[dstOff - stride + x - bpp]! : 0;
+      const v = raw[srcOff + x]!;
+      recon[dstOff + x] =
+        (f === 0 ? v : f === 1 ? v + a : f === 2 ? v + b : f === 3 ? v + ((a + b) >> 1) : v + paeth(a, b, c)) & 0xff;
+    }
+  }
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i += 1) {
+    const d = i * 4;
+    if (colorType === 6) {
+      rgba.set(recon.subarray(i * 4, i * 4 + 4), d);
+    } else if (colorType === 2) {
+      rgba[d] = recon[i * 3]!;
+      rgba[d + 1] = recon[i * 3 + 1]!;
+      rgba[d + 2] = recon[i * 3 + 2]!;
+      rgba[d + 3] = 255;
+    } else if (colorType === 3 && plte) {
+      const idx = recon[i]! * 3;
+      rgba[d] = plte[idx]!;
+      rgba[d + 1] = plte[idx + 1]!;
+      rgba[d + 2] = plte[idx + 2]!;
+      rgba[d + 3] = 255;
+    } else {
+      const g = recon[i]!;
+      rgba[d] = g;
+      rgba[d + 1] = g;
+      rgba[d + 2] = g;
+      rgba[d + 3] = 255;
+    }
+  }
+  return { width, height, rgba };
+}
 
 class MemoryStorage implements StorageLike {
   readonly map = new Map<string, string>();

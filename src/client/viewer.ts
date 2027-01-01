@@ -1,7 +1,7 @@
 import { CHARACTERS, PALETTE_COUNT } from '../gen/registry.ts';
 import type { CharacterId, MoveSlot, PaletteId } from '../gen/types.ts';
 import { getSpecial } from '../sim/index.ts';
-import { getSheetRenderScale, loadCharacterSprite } from './sprites.ts';
+import { computePreviewPlacement, loadCharacterSprite } from './sprites.ts';
 import type { LoadedSpriteSheet } from './sprites.ts';
 
 const ACTION_ORDER = [
@@ -25,6 +25,10 @@ const ACTION_ORDER = [
   'special5',
 ] as const;
 
+const VIEWER_CSS_W = 288;
+const VIEWER_CSS_H = 288;
+const VIEWER_FLOOR_Y = 248;
+
 function main(): void {
   const charSelect = document.getElementById('char-select') as HTMLSelectElement;
   const paletteSelect = document.getElementById('palette-select') as HTMLSelectElement;
@@ -33,8 +37,14 @@ function main(): void {
   const actionList = document.getElementById('action-list') as HTMLDivElement;
   const info = document.getElementById('info') as HTMLDivElement;
   const canvas = document.getElementById('preview') as HTMLCanvasElement;
+
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  canvas.width = Math.round(VIEWER_CSS_W * dpr);
+  canvas.height = Math.round(VIEWER_CSS_H * dpr);
+  canvas.style.width = `${VIEWER_CSS_W}px`;
+  canvas.style.height = `${VIEWER_CSS_H}px`;
+
   const ctx = canvas.getContext('2d')!;
-  ctx.imageSmoothingEnabled = false;
 
   for (const id of [0, 1, 2, 3, 4, 5] as CharacterId[]) {
     const opt = document.createElement('option');
@@ -103,15 +113,18 @@ function main(): void {
 
   const loop = (): void => {
     tick += 1;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.clearRect(0, 0, VIEWER_CSS_W, VIEWER_CSS_H);
 
-    // Draw floor & anchor crosshair
+    // Draw floor & anchor reference line
     ctx.fillStyle = '#252d3d';
-    ctx.fillRect(0, 240, canvas.width, 48);
+    ctx.fillRect(0, VIEWER_FLOOR_Y - 16, VIEWER_CSS_W, VIEWER_CSS_H - (VIEWER_FLOOR_Y - 16));
     ctx.strokeStyle = '#475569';
     ctx.beginPath();
-    ctx.moveTo(0, 264);
-    ctx.lineTo(canvas.width, 264);
+    ctx.moveTo(0, VIEWER_FLOOR_Y);
+    ctx.lineTo(VIEWER_CSS_W, VIEWER_FLOOR_Y);
     ctx.stroke();
 
     if (sheet) {
@@ -119,6 +132,7 @@ function main(): void {
       const dur = Math.max(1, actMeta.duration);
       const frameIdx = Math.floor(tick / dur) % actMeta.frames.length;
       const rect = actMeta.frames[frameIdx]!;
+      const anchor = rect.anchor ?? actMeta.anchor;
 
       if (autoCycle && tick >= actMeta.frames.length * dur * 2) {
         const nextIdx = (ACTION_ORDER.indexOf(currentAction as (typeof ACTION_ORDER)[number]) + 1) % ACTION_ORDER.length;
@@ -127,18 +141,22 @@ function main(): void {
         renderActionButtons();
       }
 
+      // Compute uniform scale from idle[0] so the character + weapons fit cleanly without clipping
+      const idleRect = sheet.meta.actions.idle?.frames[0] ?? rect;
+      const placement = computePreviewPlacement(idleRect, VIEWER_CSS_W * 0.72, VIEWER_CSS_H * 0.72, 0.04);
+      const scale = placement.scale;
+
       ctx.save();
-      ctx.translate(144, 264);
+      ctx.translate(VIEWER_CSS_W / 2, VIEWER_FLOOR_Y);
       if (flipCheck.checked) ctx.scale(-1, 1);
-      const scale = 2.5 * (getSheetRenderScale(sheet.meta) / 1.2);
       ctx.drawImage(
         sheet.canvas,
         rect.x,
         rect.y,
         rect.w,
         rect.h,
-        -actMeta.anchor[0] * scale,
-        -actMeta.anchor[1] * scale,
+        -anchor[0] * scale,
+        -anchor[1] * scale,
         rect.w * scale,
         rect.h * scale,
       );

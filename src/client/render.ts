@@ -27,7 +27,6 @@ import {
 import type { LoadedEffects, LoadedSpriteSheet } from './sprites.ts';
 import {
   computeCanvasResolution,
-  computeWarmRimAlpha,
   drawNightMarketBackground,
   drawNightMarketForeground,
 } from './stage.ts';
@@ -44,6 +43,69 @@ const FLOOR_TOP_Y = 230;
 // Reusable offscreen canvas for iOS-Safari-safe sprite white hit flash (no ctx.filter)
 let flashScratchCanvas: HTMLCanvasElement | null = null;
 let flashScratchCtx: CanvasRenderingContext2D | null = null;
+
+// Pre-generated soft-edged irregular blood stain sprite & reusable compositing layer (zero per-frame gradients)
+let bloodStainSprite: HTMLCanvasElement | null = null;
+let bloodLayerCanvas: HTMLCanvasElement | null = null;
+let bloodLayerCtx: CanvasRenderingContext2D | null = null;
+
+function getBloodStainSprite(): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (bloodStainSprite) return bloodStainSprite;
+
+  const w = 64;
+  const h = 32;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  // Single uniform dark crimson rgb(74, 8, 10) across overlapping soft lobes:
+  // no dark center dot, no bright rim, smooth feathered organic perimeter.
+  const lobes = [
+    { x: 32, y: 16, rx: 19, ry: 9.5, a0: 0.92 },
+    { x: 22, y: 14, rx: 12, ry: 6.5, a0: 0.78 },
+    { x: 43, y: 17, rx: 13, ry: 7.0, a0: 0.78 },
+    { x: 29, y: 20, rx: 11, ry: 5.5, a0: 0.72 },
+    { x: 37, y: 12, rx: 10, ry: 5.2, a0: 0.68 },
+  ] as const;
+
+  for (const l of lobes) {
+    ctx.save();
+    ctx.translate(l.x, l.y);
+    ctx.scale(1, l.ry / l.rx);
+    const g = ctx.createRadialGradient(0, 0, l.rx * 0.25, 0, 0, l.rx);
+    g.addColorStop(0, `rgba(74, 8, 10, ${l.a0})`);
+    g.addColorStop(0.62, `rgba(74, 8, 10, ${(l.a0 * 0.68).toFixed(2)})`);
+    g.addColorStop(1, 'rgba(74, 8, 10, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, l.rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  bloodStainSprite = c;
+  return bloodStainSprite;
+}
+
+function getBloodLayerScratch(w: number, h: number): {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+} | null {
+  if (typeof document === 'undefined') return null;
+  if (!bloodLayerCanvas) {
+    bloodLayerCanvas = document.createElement('canvas');
+    bloodLayerCtx = bloodLayerCanvas.getContext('2d');
+  }
+  if (!bloodLayerCtx) return null;
+  if (bloodLayerCanvas.width < w || bloodLayerCanvas.height < h) {
+    bloodLayerCanvas.width = Math.max(bloodLayerCanvas.width, w);
+    bloodLayerCanvas.height = Math.max(bloodLayerCanvas.height, h);
+  }
+  return { canvas: bloodLayerCanvas, ctx: bloodLayerCtx };
+}
 
 function getFlashScratch(w: number, h: number): {
   canvas: HTMLCanvasElement;
@@ -780,7 +842,9 @@ function drawTraps(ctx: CanvasRenderingContext2D, state: MatchState, effects: Lo
       const name = resolveTrapSpriteName(tr.characterId);
       const rect = effects.meta.items[name];
       if (rect) {
-        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, sx - 23, groundY - 30, 46, 46);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, sx - 30, groundY - 39, 60, 60);
       }
     } else {
       ctx.fillStyle = tr.armRemaining > 0 ? '#94a3b8' : '#f97316';
@@ -802,7 +866,9 @@ function drawProjectiles(ctx: CanvasRenderingContext2D, state: MatchState, effec
       const name = resolveProjectileSpriteName(p.characterId, p.slot);
       const rect = effects.meta.items[name];
       if (rect) {
-        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, -21, -21, 42, 42);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(effects.image, rect.x, rect.y, rect.w, rect.h, -28, -28, 56, 56);
       }
     } else {
       ctx.fillStyle = '#fbbf24';
@@ -997,7 +1063,8 @@ function drawFighter(
   if (sheet) {
     const { rect, anchor } = resolveFighterFrame(renderFighter, sheet.meta);
     ctx.save();
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     // Pivot around feet (sx, sy) with visual offset, world-space rotation, and squash/stretch
     ctx.translate(sx + vt.offsetX, sy + vt.offsetY);
     if (vt.angleRad !== 0) ctx.rotate(vt.angleRad);
@@ -1026,13 +1093,6 @@ function drawFighter(
       }
     } else {
       ctx.drawImage(sheet.canvas, rect.x, rect.y, rect.w, rect.h, dx, dy, dw, dh);
-      // Precomputed warm stall-lamp rim light (never reads pixels per frame; skipped during hit white flash)
-      if (sheet.rimCanvas) {
-        const prevAlpha = ctx.globalAlpha;
-        ctx.globalAlpha = prevAlpha * computeWarmRimAlpha(f.x, f.z);
-        ctx.drawImage(sheet.rimCanvas, rect.x, rect.y, rect.w, rect.h, dx, dy, dw, dh);
-        ctx.globalAlpha = prevAlpha;
-      }
     }
     ctx.restore();
   } else {
@@ -1082,35 +1142,63 @@ function drawStarburst(
 }
 
 function drawDustPuffs(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
-  // Irregular pixel-art ground blood blotches (multi-lobe puddles with dark rim)
-  for (const st of fx.bloodStains) {
-    const { sx, groundY } = worldToScreen(st.x, 0, st.z);
-    const alpha = Math.min(0.88, (st.life / st.maxLife) * 1.25);
-    const rx = Math.max(3, Math.round(st.rx));
-    const ry = Math.max(2, Math.round(st.ry));
-    const cx = Math.round(sx);
-    const cy = Math.round(groundY);
-    const s1 = ((st.seed & 7) - 3) * 1.5;
-    const s2 = (((st.seed >> 3) & 7) - 3) * 1.2;
-    const s3 = (((st.seed >> 6) & 3) + 1);
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    // Dark rim layer
-    ctx.fillStyle = '#450a0a';
-    ctx.fillRect(cx - rx - 1, cy - Math.ceil(ry * 0.7) - 1, rx * 2 + 2, Math.ceil(ry * 1.4) + 2);
-    ctx.fillRect(cx - Math.ceil(rx * 0.65) - 1, cy - ry - 1, Math.ceil(rx * 1.3) + 2, ry * 2 + 2);
-    ctx.fillRect(Math.round(cx + rx * 0.6 + s1) - 1, Math.round(cy + s2 * 0.5) - 1, s3 + 4, Math.max(3, ry) + 1);
-    ctx.fillRect(Math.round(cx - rx * 0.9 - s3) - 1, Math.round(cy - s2 * 0.4) - 1, s3 + 3, Math.max(2, ry - 1) + 1);
-    // Crimson inner puddle + irregular satellites
-    ctx.fillStyle = '#b91c1c';
-    ctx.fillRect(cx - rx, cy - Math.ceil(ry * 0.7), rx * 2, Math.ceil(ry * 1.4));
-    ctx.fillRect(cx - Math.ceil(rx * 0.65), cy - ry, Math.ceil(rx * 1.3), ry * 2);
-    ctx.fillRect(Math.round(cx + rx * 0.6 + s1), Math.round(cy + s2 * 0.5), s3 + 2, Math.max(2, ry - 1));
-    ctx.fillRect(Math.round(cx - rx * 0.9 - s3), Math.round(cy - s2 * 0.4), s3 + 1, Math.max(2, ry - 2));
-    // Subtle deeper center
-    ctx.fillStyle = '#991b1b';
-    ctx.fillRect(cx - Math.floor(rx * 0.4), cy - Math.floor(ry * 0.4), Math.max(2, Math.floor(rx * 0.8)), Math.max(1, Math.floor(ry * 0.8)));
-    ctx.restore();
+  // Uniform dark-crimson rgb(74,8,10) soft-edged ground blood stains, composited with <= 0.75 cap
+  if (fx.bloodStains.length > 0) {
+    const stainSprite = getBloodStainSprite();
+    if (stainSprite) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+
+      for (const st of fx.bloodStains) {
+        const { sx, groundY } = worldToScreen(st.x, 0, st.z);
+        const halfW = Math.max(6, st.rx * 1.6);
+        const halfH = Math.max(3.5, st.ry * 1.8);
+        if (sx - halfW < minX) minX = sx - halfW;
+        if (sx + halfW > maxX) maxX = sx + halfW;
+        if (groundY - halfH < minY) minY = groundY - halfH;
+        if (groundY + halfH > maxY) maxY = groundY + halfH;
+      }
+
+      const ox = Math.floor(minX) - 2;
+      const oy = Math.floor(minY) - 2;
+      const bw = Math.min(1200, Math.max(1, Math.ceil(maxX - ox) + 2));
+      const bh = Math.min(400, Math.max(1, Math.ceil(maxY - oy) + 2));
+      const scratch = getBloodLayerScratch(bw, bh);
+
+      if (scratch) {
+        const bctx = scratch.ctx;
+        bctx.clearRect(0, 0, bw, bh);
+        bctx.imageSmoothingEnabled = true;
+        bctx.imageSmoothingQuality = 'high';
+
+        for (const st of fx.bloodStains) {
+          const { sx, groundY } = worldToScreen(st.x, 0, st.z);
+          const drawW = Math.max(10, st.rx * 2.9);
+          const drawH = Math.max(5, st.ry * 2.9);
+          const rot = (((st.seed & 15) - 7.5) / 15) * 0.42;
+          const flipX = (st.seed & 16) !== 0 ? -1 : 1;
+          const flipY = (st.seed & 32) !== 0 ? -1 : 1;
+          const stainAlpha = Math.min(1, (st.life / st.maxLife) * 1.25);
+
+          bctx.save();
+          bctx.globalAlpha = stainAlpha;
+          bctx.translate(sx - ox, groundY - oy);
+          bctx.rotate(rot);
+          bctx.scale(flipX, flipY);
+          bctx.drawImage(stainSprite, -drawW / 2, -drawH / 2, drawW, drawH);
+          bctx.restore();
+        }
+
+        ctx.save();
+        ctx.globalAlpha = 0.75;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(scratch.canvas, 0, 0, bw, bh, ox, oy, bw, bh);
+        ctx.restore();
+      }
+    }
   }
 
   for (const d of fx.dustPuffs) {
@@ -1200,14 +1288,30 @@ function drawHitFx(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
     ctx.restore();
   }
 
-  // 3. Directional Spark Particles
+  // 3. Soft-Glow Directional Spark Particles
   for (const sp of fx.sparks) {
     const { sx, sy } = worldToScreen(sp.x, sp.y, sp.z);
+    const lifeRatio = Math.max(0, sp.life / sp.maxLife);
+    const angle = Math.atan2(-sp.vy, sp.vx);
     ctx.save();
-    ctx.globalAlpha = Math.max(0, sp.life / sp.maxLife);
+    ctx.translate(sx, sy);
+    ctx.rotate(angle);
+    // Soft outer glow halo
+    ctx.globalAlpha = lifeRatio * 0.28;
     ctx.fillStyle = sp.color;
     ctx.beginPath();
-    ctx.arc(sx, sy, 3.8, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, 8.5, 5.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Bright feathered core
+    ctx.globalAlpha = lifeRatio * 0.92;
+    ctx.fillStyle = sp.color;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 4.4, 2.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = lifeRatio * 0.85;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0.8, 0, 1.4, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -1235,50 +1339,49 @@ function drawHitFx(ctx: CanvasRenderingContext2D, fx: HitFxState): void {
     ctx.restore();
   }
 
-  // 5. Foreground Organic Pixel Blood Spray (drawn in front of fighters, sparks & numbers)
+  // 5. Foreground Realistic Droplet & Streak Blood Spray (drawn in front of fighters, sparks & numbers)
   for (const bd of fx.bloodDrops) {
     const { sx, sy } = worldToScreen(bd.x, bd.y, bd.z);
+    const lifeRatio = Math.max(0, bd.life / Math.max(1, bd.maxLife));
     if (bd.kind === 'mist') {
-      const alpha = Math.max(0, (bd.life / Math.max(1, bd.maxLife)) * 0.72);
       ctx.save();
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = lifeRatio * 0.52;
       ctx.fillStyle = bd.color;
-      const sz = Math.max(2, Math.round(bd.size));
-      ctx.fillRect(Math.round(sx - sz / 2), Math.round(sy - sz / 2), sz, sz);
+      const r = Math.max(1.2, bd.size * 0.55);
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
       continue;
     }
 
-    // Small droplets (2-4px): no outline, no white dot; subtle velocity stretch
-    if (bd.size <= 4) {
-      const speed = Math.hypot(bd.vx, bd.vy);
-      const stretch = Math.min(1.5, 1.0 + speed / 1200);
-      const angle = Math.atan2(-bd.vy, bd.vx);
-      const len = Math.max(2, Math.round(bd.size * stretch));
-      const thick = Math.max(2, Math.round(bd.size * 0.72));
-      ctx.save();
-      ctx.translate(sx, sy);
-      ctx.rotate(angle);
-      ctx.fillStyle = bd.color;
-      ctx.fillRect(-Math.round(len / 2), -Math.round(thick / 2), len, thick);
-      ctx.restore();
-      continue;
-    }
-
-    // Minority larger lead drops (5-6px): tapered pixel drop with subtle dark leading edge, no white dot
     const speed = Math.hypot(bd.vx, bd.vy);
-    const stretch = Math.min(1.75, 1.15 + speed / 950);
+    const stretch = Math.min(2.4, 1.15 + speed / 520);
     const angle = Math.atan2(-bd.vy, bd.vx);
-    const len = Math.max(5, Math.round(bd.size * stretch));
-    const thick = Math.max(3, Math.round(bd.size * 0.62));
+    const headR = Math.max(1.2, bd.size * 0.42);
+    const tailLen = headR * (1.8 + stretch * 1.4);
+
     ctx.save();
     ctx.translate(sx, sy);
     ctx.rotate(angle);
-    ctx.fillStyle = '#450a0a';
-    ctx.fillRect(-Math.round(len * 0.1), -Math.round(thick / 2), Math.round(len * 0.6) + 1, thick + 1);
+    ctx.globalAlpha = Math.min(0.92, lifeRatio * 1.25);
+
+    // Smooth teardrop silhouette: rounded leading head tapering cleanly into velocity trail
     ctx.fillStyle = bd.color;
-    ctx.fillRect(-Math.round(len * 0.5), -Math.max(1, Math.floor(thick * 0.3)), Math.round(len * 0.45), Math.max(2, Math.floor(thick * 0.6)));
-    ctx.fillRect(-Math.round(len * 0.12), -Math.round(thick / 2), Math.round(len * 0.55), thick);
+    ctx.beginPath();
+    ctx.arc(headR * 0.35, 0, headR, -Math.PI * 0.55, Math.PI * 0.55);
+    ctx.quadraticCurveTo(-tailLen * 0.4, headR * 0.45, -tailLen, 0);
+    ctx.quadraticCurveTo(-tailLen * 0.4, -headR * 0.45, headR * 0.35, -headR * 0.98);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle deeper core on larger droplets
+    if (bd.size >= 4) {
+      ctx.fillStyle = 'rgba(69, 10, 10, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(headR * 0.25, 0, headR * 0.65, headR * 0.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 }

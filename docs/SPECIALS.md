@@ -23,42 +23,42 @@
 ## 36 招（slot 依 registry 順序）
 欄位：kind｜起手/有效/收招｜power｜效果｜參數｜冷卻秒
 
-### forge 鍛哥
-0 鐵砧拳｜melee｜12/4/18｜110｜down｜range 8000｜4
+### forge 鐵衛（重甲騎士）
+0 破甲重斬｜melee｜12/4/18｜110｜down｜range 8000｜4
 1 火星濺射｜projectile｜10/1/20｜25｜hit｜speed 700,count 3,interval 4,life 25,zHalf 2500｜4
-2 風箱衝撞｜lunge｜10/18/20｜90｜down｜speed 800｜5
-3 淬火波｜projectile｜18/1/24｜80｜down｜speed 500,count 1,life 90,zHalf 2000｜6
-4 大槌落｜area｜24/4/26｜140｜down｜offset 6000,rx 5000,rz 3000｜8
-5 百鍊連打｜melee｜8/36/18｜22｜hit｜range 7500,hits 5｜6
-### chime 風鈴
+2 盾肩衝撞｜lunge｜10/18/20｜90｜down｜speed 800｜5
+3 烈焰波｜projectile｜18/1/24｜80｜down｜speed 500,count 1,life 90,zHalf 2000｜6
+4 天墜斬｜area｜24/4/26｜140｜down｜offset 6000,rx 5000,rz 3000｜8
+5 百鍊連斬｜melee｜8/36/18｜22｜hit｜range 7500,hits 5｜6
+### chime 嵐葉（精靈遊俠）
 0 迴旋踢｜area｜8/10/16｜70｜down｜offset 0,rx 7500,rz 2500｜4
-1 急件衝刺｜lunge｜6/20/16｜70｜down｜speed 1100｜5
-2 紙箱飛擲｜projectile｜14/1/18｜65｜stun 30｜speed 650,count 1,life 60,zHalf 1800｜4
-3 鈴風刃｜projectile｜12/1/20｜40｜hit｜speed 900,count 2,interval 10,life 60,zHalf 1500｜5
+1 疾風突刺｜lunge｜6/20/16｜70｜down｜speed 1100｜5
+2 飛刃｜projectile｜14/1/18｜65｜stun 30｜speed 650,count 1,life 60,zHalf 1800｜4
+3 風刃｜projectile｜12/1/20｜40｜hit｜speed 900,count 2,interval 10,life 60,zHalf 1500｜5
 4 二段跳踢｜lunge｜8/24/14｜40｜hit｜speed 600,hits 2,hop vy 700｜5
-5 限時連踢｜melee｜6/40/22｜18｜hit｜range 7500,hits 6｜7
-### ember 炭叔
-0 炭火彈｜projectile｜14/1/18｜70｜down｜speed 600,count 1,life 90,zHalf 1800｜3
-1 竹籤連射｜projectile｜10/1/24｜22｜hit｜speed 1000,count 4,interval 6,life 50,zHalf 1200｜5
-2 油鍋潑灑｜trap｜16/1/18｜60｜stun 40｜offset 9000,arm 20,life 300,rx 3000,rz 2000｜7
-3 熱浪扇｜area｜10/6/18｜50｜push 12000｜offset 6000,rx 6000,rz 3500｜5
-4 鐵板盾｜shield｜8/1/8｜0｜—｜duration 120,reduce 30｜9
-5 爆米香｜area｜30/4/20｜120｜down｜offset 12000,rx 4000,rz 3000｜8
-### volt 閃閃
-0 電弧掌｜melee｜8/4/16｜60｜stun 36｜range 7500｜4
-1 線圈陷阱｜trap｜18/1/16｜50｜stun 60｜offset 7000,arm 30,life 420,rx 2500,rz 2000｜8
-2 跳電瞬移｜teleport｜10/4/16｜50｜hit｜distance 20000,range 6000｜5
-3 高壓波｜projectile｜22/1/22｜90｜down｜speed 1200,count 1,life 40,zHalf 1500｜6
-4 絕緣護罩｜shield｜6/1/10｜0｜—｜duration 90,reduce 20｜9
-5 雷擊落｜area｜36/4/20｜130｜down｜offset 18000,rx 3500,rz 2500｜8
-### moss 青禾
+5 亂舞雙刃｜melee｜6/40/22｜18｜hit｜range 7500,hits 6｜7
+### ember 緋羽（弓箭手）
+0 火焰箭｜projectile｜14/1/18｜70｜down｜speed 600,count 1,life 90,zHalf 1800｜3
+1 連珠箭｜projectile｜10/1/24｜22｜hit｜speed 1000,count 4,interval 6,life 50,zHalf 1200｜5
+2 鐵蒺藜｜trap｜16/1/18｜60｜stun 40｜offset 9000,arm 20,life 300,rx 3000,rz 2000｜7
+3 迴弓掃｜area｜10/6/18｜50｜push 12000｜offset 6000,rx 6000,rz 3500｜5
+4 護身架勢｜shield｜8/1/8｜0｜—｜duration 120,reduce 30｜9
+5 箭雨｜area｜30/4/20｜120｜down｜offset 12000,rx 4000,rz 3000｜8
+### volt 曜獅（獅族祭司）
+0 日輪掌｜melee｜8/4/16｜60｜stun 36｜range 7500｜4
+1 聖印陷阱｜trap｜18/1/16｜50｜stun 60｜offset 7000,arm 30,life 420,rx 2500,rz 2000｜8
+2 瞬光｜teleport｜10/4/16｜50｜hit｜distance 20000,range 6000｜5
+3 曜光波｜projectile｜22/1/22｜90｜down｜speed 1200,count 1,life 40,zHalf 1500｜6
+4 曜日護盾｜shield｜6/1/10｜0｜—｜duration 90,reduce 20｜9
+5 天雷落｜area｜36/4/20｜130｜down｜offset 18000,rx 3500,rz 2500｜8
+### moss 青禾（德魯伊）
 0 藤鞭｜melee｜12/6/18｜65｜hit｜range 14000｜3
 1 種子彈｜projectile｜10/1/18｜20｜hit｜speed 800,count 3,interval 8,life 50,zHalf 1500｜4
 2 破土根｜area｜28/6/18｜100｜down｜offset 15000,rx 3000,rz 2500｜6
 3 花粉霧｜area｜14/12/20｜30｜stun 45｜offset 7000,rx 6000,rz 4000｜7
-4 修枝斬｜lunge｜12/10/20｜95｜down｜speed 700｜5
+4 橡杖斬｜lunge｜12/10/20｜95｜down｜speed 700｜5
 5 回春｜heal｜30/1/20｜0｜—｜pct 15,uses 2｜10
-### tide 深藍
+### tide 深藍（海民勇士）
 0 錨鍊鉤｜grab｜16/4/28｜70｜down｜range 16000,pull｜6
 1 氣泡牢｜projectile｜18/1/20｜30｜stun 60｜speed 350,count 1,life 120,zHalf 2500｜8
 2 浪頭撞｜lunge｜12/16/22｜85｜down｜speed 800｜5
@@ -66,14 +66,13 @@
 4 水壓炮｜projectile｜20/1/26｜100｜down｜speed 1000,count 1,life 50,zHalf 1800｜7
 5 漩渦摔｜grab｜8/4/30｜130｜down｜range 6500｜7
 
-## 美術（tools/spritegen）
-- 原創像素角色，由程式依「骨架姿勢資料 + 角色部件」繪製；不得使用或描摹任何既有遊戲素材。
-- 角色每格 160×160，腳底錨點 (80,148)，面向右；左向由客戶端鏡射。畫面上以 0.83 倍繪製。
-- 每角色有清楚可辨的剪影：鍛哥（壯、皮圍裙、鐵槌）、風鈴（瘦高、郵差包、鈴鐺）、炭叔（圓胖、頭巾、扇子與竹籤）、閃閃（工帽、線圈背包）、青禾（草帽、園藝剪、藤）、深藍（潛水鏡、氣瓶、錨鍊）。
-- 動作：12 共通（idle, walk, run, jump, punch(三段), runAttack, airAttack, defend, hurt, fall(含倒地), getup, ko）+ 6 特技，共 18 組 × 6 = 108 組，每組自己的逐格圖；特技的起手、有效、收招姿勢要分得出來。飛行物與陷阱另有小圖。
-- 輸出：`public/sprites/<code>.png`（固定索引色：髮、主衣、副衣、點綴各一組明暗鍵色，膚色與輪廓固定）與 `<code>.json`（動作→格位置、每格持續、錨點）。客戶端在載入時把鍵色換成 12 組配色之一。
-- `npm run sprites` 重新產生，輸出可重現（同輸入同 bytes）。PNG 用 node:zlib 寫，不加影像套件。
-- `npm run check:sprites`：缺任何一組或有全透明格就失敗。
+## 美術（tools/charforge）
+- 寫實比例原創角色，由 Blender 算圖輸出；不得使用或描摹任何既有遊戲素材。
+- 每格經自動裁切並於 JSON 記錄每格 `anchor:[x,y]`（腳底相對該格左上角），面向右；左向由客戶端鏡射，畫面上依 `renderScale` 平滑縮放繪製。
+- 每角色有清楚可辨的剪影：鐵衛（重甲騎士、大劍與盾）、嵐葉（精靈遊俠、雙刃）、緋羽（弓箭手、長弓與箭袋）、曜獅（獅族祭司、日輪法器）、青禾（德魯伊、橡木法杖與藤蔓）、深藍（海民勇士、錨鍊與海甲）。
+- 動作：12 共通（idle 6 格、walk 8 格、run 8 格、jump 2 格、punch 6 格、runAttack 3 格、airAttack 3 格、defend 2 格、hurt 2 格、fall 3 格、getup 2 格、ko 2 格）+ 6 特技（各 3 格），共 18 組 × 6 = 108 組。飛行物與陷阱另有 `effects.webp`（96×96 一格）。
+- 輸出：`public/sprites/<code>.webp`（彩色圖集）、`<code>.mask.webp`（換色遮罩：R=primary、G=secondary、B=hair）與 `<code>.json`（含 `regionLuma`、動作→裁切格與錨點）。客戶端載入時依亮度保留公式混合 12 組配色，完成後釋放遮罩。
+- `npm run check:sprites`（`node tools/charforge/check.ts`）：驗證六角色 18 動作格數、矩形在圖內、anchor 合理、webp 尺寸與 JSON 一致、單角色三檔合計小於 1.2MB。
 - 招式檢視頁 `viewer.html`：選角色與配色，逐一播放全部動作。
 
 ## 客戶端

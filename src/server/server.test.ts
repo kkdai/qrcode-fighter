@@ -1,7 +1,10 @@
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Firestore } from '@google-cloud/firestore';
 import { describe, expect, it } from 'vitest';
@@ -659,6 +662,46 @@ describe('Real HTTP/TCP socket crash hardening', () => {
       expect(health.body).toEqual({ ok: true });
     } finally {
       await new Promise<void>((resolve, reject) => srv.close((e) => (e ? reject(e) : resolve())));
+    }
+  });
+
+  it('serves /sprites/*.webp and /stage/*.webp with Content-Type: image/webp', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qrf-webp-test-'));
+    try {
+      mkdirSync(join(dir, 'sprites'), { recursive: true });
+      mkdirSync(join(dir, 'stage'), { recursive: true });
+      const dummyWebp = Buffer.from('RIFF\x1a\x00\x00\x00WEBPVP8L', 'binary');
+      writeFileSync(join(dir, 'sprites/forge.webp'), dummyWebp);
+      writeFileSync(join(dir, 'stage/sky.webp'), dummyWebp);
+
+      const handle = createRequestHandler({
+        store: new MemoryStore(),
+        genSecret: 'webp-mime-secret',
+        staticDir: dir,
+        silentLog: true,
+      });
+
+      const spriteRes = await handle({
+        method: 'GET',
+        url: '/sprites/forge.webp',
+        headers: {},
+        rawBody: Buffer.alloc(0),
+      });
+      expect(spriteRes.status).toBe(200);
+      expect(spriteRes.headers['Content-Type']).toBe('image/webp');
+      expect(spriteRes.body.equals(dummyWebp)).toBe(true);
+
+      const stageRes = await handle({
+        method: 'GET',
+        url: '/stage/sky.webp',
+        headers: {},
+        rawBody: Buffer.alloc(0),
+      });
+      expect(stageRes.status).toBe(200);
+      expect(stageRes.headers['Content-Type']).toBe('image/webp');
+      expect(stageRes.body.equals(dummyWebp)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

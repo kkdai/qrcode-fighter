@@ -4,13 +4,32 @@ import { getSpecial } from '../sim/index.ts';
 import type { FighterState } from '../sim/index.ts';
 import { PALETTES } from './palettes.ts';
 
-export type FrameRect = { x: number; y: number; w: number; h: number };
-export type ActionMeta = { frames: FrameRect[]; duration: number; anchor: [number, number] };
+export type FrameRect = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  anchor?: [number, number];
+};
+
+export type RegionLuma = {
+  primary: number;
+  secondary: number;
+  hair: number;
+};
+
+export type ActionMeta = {
+  frames: FrameRect[];
+  duration: number;
+  anchor: [number, number];
+};
+
 export type SheetMeta = {
   code: string;
   frameSize: [number, number];
   anchor: [number, number];
   renderScale?: number;
+  regionLuma?: RegionLuma;
   actions: Record<string, ActionMeta>;
 };
 
@@ -25,8 +44,6 @@ export type EffectsMeta = {
 
 export type LoadedSpriteSheet = {
   canvas: HTMLCanvasElement;
-  /** Precomputed warm top/side 1-2px alpha-edge rim light canvas (same size as canvas, zero per-frame pixel reads). */
-  rimCanvas: HTMLCanvasElement;
   meta: SheetMeta;
 };
 
@@ -35,26 +52,18 @@ export type LoadedEffects = {
   meta: EffectsMeta;
 };
 
+export type PreviewPlacement = {
+  dx: number;
+  dy: number;
+  dw: number;
+  dh: number;
+  scale: number;
+};
+
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
   const n = parseInt(clean, 16);
   return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
-}
-
-function lighten(rgb: [number, number, number]): [number, number, number] {
-  return [
-    Math.min(255, Math.round(rgb[0] + (255 - rgb[0]) * 0.36)),
-    Math.min(255, Math.round(rgb[1] + (255 - rgb[1]) * 0.36)),
-    Math.min(255, Math.round(rgb[2] + (255 - rgb[2]) * 0.36)),
-  ];
-}
-
-function darken(rgb: [number, number, number]): [number, number, number] {
-  return [
-    Math.floor(rgb[0] * 0.68),
-    Math.floor(rgb[1] * 0.68),
-    Math.floor(rgb[2] * 0.68),
-  ];
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -68,51 +77,192 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 
 export const SPRITE_CACHE_MAX_ENTRIES = 4;
 
+const RECOLOR_BLEND_STRENGTH = 0.85;
+const HIGHLIGHT_WHITE_MIX = 0.3;
+const PALETTE_DESAT_MIX = 0.35;
+const PALETTE_VALUE_SCALE = 0.82;
+const INV_255 = 1 / 255;
+
 /**
- * Pure computation of the warm amber-gold 1-2px top/side alpha-edge rim light buffer.
- * Operates directly on an RGBA pixel array so callers never need a second canvas getImageData().
+ * Tones down a UI palette RGB color for realistic shaded sprites by desaturating 35%
+ * toward its own Rec.709 luminance and scaling brightness by 0.82.
  */
-export function computeWarmRimPixels(
-  src: Uint8ClampedArray,
-  w: number,
-  h: number,
-  dst: Uint8ClampedArray = new Uint8ClampedArray(w * h * 4),
-): Uint8ClampedArray {
-  const isOpaque = (x: number, y: number): boolean => {
-    if (x < 0 || x >= w || y < 0 || y >= h) return false;
-    return src[(y * w + x) * 4 + 3]! > 20;
-  };
+export function toneSpritePaletteRgb(
+  rgb: readonly [number, number, number],
+): [number, number, number] {
+  const [r, g, b] = rgb;
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const dr = r + (luma - r) * PALETTE_DESAT_MIX;
+  const dg = g + (luma - g) * PALETTE_DESAT_MIX;
+  const db = b + (luma - b) * PALETTE_DESAT_MIX;
+  return [
+    dr * PALETTE_VALUE_SCALE,
+    dg * PALETTE_VALUE_SCALE,
+    db * PALETTE_VALUE_SCALE,
+  ];
+}
 
-  for (let y = 0; y < h; y += 1) {
-    for (let x = 0; x < w; x += 1) {
-      const idx = (y * w + x) * 4;
-      if (src[idx + 3]! <= 20) continue;
-
-      const top1 = !isOpaque(x, y - 1);
-      const top2 = !top1 && !isOpaque(x, y - 2);
-      const side1 = !isOpaque(x - 1, y) || !isOpaque(x + 1, y);
-
-      let alpha = 0;
-      if (top1) {
-        alpha = 255;
-      } else if (top2 && side1) {
-        alpha = 200;
-      } else if (side1) {
-        alpha = 165;
-      } else if (top2) {
-        alpha = 120;
-      }
-
-      if (alpha > 0) {
-        dst[idx] = 255;     // warm amber-gold R
-        dst[idx + 1] = 186; // G
-        dst[idx + 2] = 108; // B
-        dst[idx + 3] = alpha;
-      }
+function buildRegionLumaLut(
+  col: readonly [number, number, number],
+  regionLuma: number,
+): Float32Array {
+  const lut = new Float32Array(256 * 3);
+  const invLuma = 1 / regionLuma;
+  const cr = col[0];
+  const cg = col[1];
+  const cb = col[2];
+  for (let l = 0; l < 256; l += 1) {
+    let k = l * invLuma;
+    if (k > 2) k = 2;
+    let tr = cr * k;
+    let tg = cg * k;
+    let tb = cb * k;
+    if (tr > 255) tr = 255;
+    if (tg > 255) tg = 255;
+    if (tb > 255) tb = 255;
+    if (k > 1) {
+      const whiteMix = (k - 1) * HIGHLIGHT_WHITE_MIX;
+      tr += (255 - tr) * whiteMix;
+      tg += (255 - tg) * whiteMix;
+      tb += (255 - tb) * whiteMix;
     }
+    const off = l * 3;
+    lut[off] = tr;
+    lut[off + 1] = tg;
+    lut[off + 2] = tb;
   }
+  return lut;
+}
 
-  return dst;
+/**
+ * Pure luminance-preserving mask-based palette recoloring for realistic sprites.
+ * - Precomputes a 256-level luminance Float32Array LUT per active region (zero per-pixel allocations).
+ * - Mask R = primary, G = secondary, B = hair (0..255 weight per channel); skips immediately when mask is 0.
+ * - Unmasked pixels (skin, metal, leather) and regions with regionLuma === 0 remain untouched.
+ * - Mutates `pixels` in-place so callers only ever need a single getImageData per image.
+ */
+export function recolorSpritePixels(
+  pixels: Uint8ClampedArray,
+  mask: Uint8ClampedArray,
+  paletteId: PaletteId,
+  regionLuma?: RegionLuma,
+): void {
+  const lumaP = regionLuma?.primary ?? 0;
+  const lumaS = regionLuma?.secondary ?? 0;
+  const lumaH = regionLuma?.hair ?? 0;
+  if (lumaP <= 0 && lumaS <= 0 && lumaH <= 0) return;
+
+  const p = PALETTES[paletteId];
+  const lutP = lumaP > 0 ? buildRegionLumaLut(toneSpritePaletteRgb(hexToRgb(p.primary)), lumaP) : null;
+  const lutS = lumaS > 0 ? buildRegionLumaLut(toneSpritePaletteRgb(hexToRgb(p.secondary)), lumaS) : null;
+  const lutH = lumaH > 0 ? buildRegionLumaLut(toneSpritePaletteRgb(hexToRgb(p.hair)), lumaH) : null;
+
+  const len = Math.min(pixels.length, mask.length);
+  for (let i = 0; i < len; i += 4) {
+    const mR = mask[i]!;
+    const mG = mask[i + 1]!;
+    const mB = mask[i + 2]!;
+    if ((mR | mG | mB) === 0) continue;
+    if (pixels[i + 3] === 0) continue;
+
+    const wP = lutP !== null ? mR : 0;
+    const wS = lutS !== null ? mG : 0;
+    const wH = lutH !== null ? mB : 0;
+    const totalM = wP + wS + wH;
+    if (totalM === 0) continue;
+
+    const r = pixels[i]!;
+    const g = pixels[i + 1]!;
+    const b = pixels[i + 2]!;
+    const idx3 = ((0.2126 * r + 0.7152 * g + 0.0722 * b + 0.5) | 0) * 3;
+
+    let tr = 0;
+    let tg = 0;
+    let tb = 0;
+    if (wP > 0) {
+      tr += lutP![idx3]! * wP;
+      tg += lutP![idx3 + 1]! * wP;
+      tb += lutP![idx3 + 2]! * wP;
+    }
+    if (wS > 0) {
+      tr += lutS![idx3]! * wS;
+      tg += lutS![idx3 + 1]! * wS;
+      tb += lutS![idx3 + 2]! * wS;
+    }
+    if (wH > 0) {
+      tr += lutH![idx3]! * wH;
+      tg += lutH![idx3 + 1]! * wH;
+      tb += lutH![idx3 + 2]! * wH;
+    }
+
+    const invTotal = 1 / totalM;
+    tr *= invTotal;
+    tg *= invTotal;
+    tb *= invTotal;
+
+    const totalW = totalM >= 255 ? 1 : totalM * INV_255;
+    const blend = totalW * RECOLOR_BLEND_STRENGTH;
+    const inv = 1 - blend;
+    pixels[i] = (r * inv + tr * blend + 0.5) | 0;
+    pixels[i + 1] = (g * inv + tg * blend + 0.5) | 0;
+    pixels[i + 2] = (b * inv + tb * blend + 0.5) | 0;
+  }
+}
+
+/**
+ * Computes centered fit-inside placement for a character preview frame on a canvas.
+ */
+export function computePreviewPlacement(
+  rect: { w: number; h: number },
+  canvasW: number,
+  canvasH: number,
+  paddingRatio = 0.08,
+): PreviewPlacement {
+  const pad = Math.max(0, Math.min(0.4, paddingRatio));
+  const availW = Math.max(1, canvasW * (1 - pad * 2));
+  const availH = Math.max(1, canvasH * (1 - pad * 2));
+  const scale = Math.min(availW / Math.max(1, rect.w), availH / Math.max(1, rect.h));
+  const dw = rect.w * scale;
+  const dh = rect.h * scale;
+  const dx = (canvasW - dw) / 2;
+  const dy = (canvasH - dh) / 2;
+  return { dx, dy, dw, dh, scale };
+}
+
+/**
+ * Renders the character's idle[0] frame centered and scaled cleanly into a HiDPI preview canvas (DPR capped at 2).
+ */
+export function drawIdlePreview(
+  canvas: HTMLCanvasElement,
+  sheet: LoadedSpriteSheet,
+  cssW: number,
+  cssH: number,
+  paddingRatio = 0.08,
+): void {
+  const act = sheet.meta.actions.idle;
+  const rect = act?.frames[0];
+  if (!rect) return;
+
+  const dpr = Math.min(2, Math.max(1, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1));
+  const targetW = Math.max(1, Math.round(cssW * dpr));
+  const targetH = Math.max(1, Math.round(cssH * dpr));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  canvas.style.width = `${cssW}px`;
+  canvas.style.height = `${cssH}px`;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const p = computePreviewPlacement(rect, cssW, cssH, paddingRatio);
+  ctx.drawImage(sheet.canvas, rect.x, rect.y, rect.w, rect.h, p.dx, p.dy, p.dw, p.dh);
 }
 
 /**
@@ -172,103 +322,88 @@ export class PromiseLruCache<K, V> {
   }
 }
 
-function buildSwappedAndRimCanvases(
+function buildRecoloredCanvas(
   img: HTMLImageElement,
+  maskImg: HTMLImageElement,
   paletteId: PaletteId,
-): { canvas: HTMLCanvasElement; rimCanvas: HTMLCanvasElement } {
+  regionLuma?: RegionLuma,
+): HTMLCanvasElement {
   const w = img.width;
   const h = img.height;
 
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const rimCanvas = document.createElement('canvas');
-  rimCanvas.width = w;
-  rimCanvas.height = h;
-
-  const ctx = canvas.getContext('2d');
-  const rctx = rimCanvas.getContext('2d');
-  if (!ctx) return { canvas, rimCanvas };
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return canvas;
 
   ctx.drawImage(img, 0, 0);
-  // Single getImageData readback for both palette swap and warm rim light computation
-  const imgData = ctx.getImageData(0, 0, w, h);
-  const d = imgData.data;
 
-  const p = PALETTES[paletteId];
-  const hairL = hexToRgb(p.hair);
-  const hairH = lighten(hairL);
-  const hairD = darken(hairL);
-  const priL = hexToRgb(p.primary);
-  const priH = lighten(priL);
-  const priD = darken(priL);
-  const secL = hexToRgb(p.secondary);
-  const secH = lighten(secL);
-  const secD = darken(secL);
-  const accL = hexToRgb(p.accent);
-  const accH = lighten(accL);
-  const accD = darken(accL);
-
-  for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] === 0) continue;
-    const r = d[i]!;
-    const g = d[i + 1]!;
-    const b = d[i + 2]!;
-
-    let rep: [number, number, number] | null = null;
-    if (r === 255 && g === 140 && b === 255) rep = hairH;
-    else if (r === 255 && g === 0 && b === 255) rep = hairL;
-    else if (r === 176 && g === 0 && b === 176) rep = hairD;
-    else if (r === 255 && g === 140 && b === 140) rep = priH;
-    else if (r === 255 && g === 0 && b === 0) rep = priL;
-    else if (r === 176 && g === 0 && b === 0) rep = priD;
-    else if (r === 140 && g === 255 && b === 140) rep = secH;
-    else if (r === 0 && g === 255 && b === 0) rep = secL;
-    else if (r === 0 && g === 176 && b === 0) rep = secD;
-    else if (r === 140 && g === 140 && b === 255) rep = accH;
-    else if (r === 0 && g === 0 && b === 255) rep = accL;
-    else if (r === 0 && g === 0 && b === 176) rep = accD;
-
-    if (rep !== null) {
-      d[i] = rep[0];
-      d[i + 1] = rep[1];
-      d[i + 2] = rep[2];
+  if (regionLuma && (regionLuma.primary > 0 || regionLuma.secondary > 0 || regionLuma.hair > 0)) {
+    const maskCanvas = document.createElement('canvas');
+    maskCanvas.width = w;
+    maskCanvas.height = h;
+    const mctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+    if (mctx) {
+      mctx.drawImage(maskImg, 0, 0, w, h);
+      // Exactly one getImageData readback per image
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const maskData = mctx.getImageData(0, 0, w, h);
+      recolorSpritePixels(imgData.data, maskData.data, paletteId, regionLuma);
+      ctx.putImageData(imgData, 0, 0);
     }
+    // Release temporary mask backing store immediately
+    maskCanvas.width = 0;
+    maskCanvas.height = 0;
   }
 
-  ctx.putImageData(imgData, 0, 0);
-
-  if (rctx) {
-    const rimImg = rctx.createImageData(w, h);
-    computeWarmRimPixels(d, w, h, rimImg.data);
-    rctx.putImageData(rimImg, 0, 0);
-  }
-
-  return { canvas, rimCanvas };
+  return canvas;
 }
 
-const rawSheetCache = new Map<string, Promise<{ img: HTMLImageElement; meta: SheetMeta }>>();
+const metaCache = new Map<string, Promise<SheetMeta>>();
 const swappedCache = new PromiseLruCache<string, LoadedSpriteSheet>(SPRITE_CACHE_MAX_ENTRIES);
 let effectsPromise: Promise<LoadedEffects> | null = null;
+let recolorQueue: Promise<void> = Promise.resolve();
 
-function loadRawSheet(code: string): Promise<{ img: HTMLImageElement; meta: SheetMeta }> {
-  let promise = rawSheetCache.get(code);
+/**
+ * Serializes CPU-bound sprite recolor tasks and yields to the main thread (`setTimeout(0)`)
+ * between characters so concurrent loads do not stack into a single long task.
+ */
+function enqueueRecolorWork<T>(fn: () => T): Promise<T> {
+  const run = recolorQueue.then(
+    () =>
+      new Promise<T>((resolve, reject) => {
+        setTimeout(() => {
+          try {
+            resolve(fn());
+          } catch (err) {
+            reject(err);
+          }
+        }, 0);
+      }),
+  );
+  recolorQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function loadSheetMeta(code: string): Promise<SheetMeta> {
+  let promise = metaCache.get(code);
   if (!promise) {
-    promise = Promise.all([
-      loadImage(`./sprites/${code}.png`),
-      fetch(`./sprites/${code}.json`).then((r) => {
+    promise = fetch(`./sprites/${code}.json`)
+      .then((r) => {
         if (!r.ok) throw new Error(`Failed to load sprites/${code}.json`);
         return r.json() as Promise<SheetMeta>;
-      }),
-    ])
-      .then(([img, meta]) => ({ img, meta }))
+      })
       .catch((err) => {
-        if (rawSheetCache.get(code) === promise) {
-          rawSheetCache.delete(code);
+        if (metaCache.get(code) === promise) {
+          metaCache.delete(code);
         }
         throw err;
       });
-    rawSheetCache.set(code, promise);
+    metaCache.set(code, promise);
   }
   return promise;
 }
@@ -279,18 +414,23 @@ export function loadCharacterSprite(
 ): Promise<LoadedSpriteSheet> {
   const code = CHARACTERS[characterId].code;
   const key = `${code}:${paletteId}`;
-  return swappedCache.getOrLoad(key, () =>
-    loadRawSheet(code).then(({ img, meta }) => {
-      const { canvas, rimCanvas } = buildSwappedAndRimCanvases(img, paletteId);
-      return { canvas, rimCanvas, meta };
-    }),
-  );
+  return swappedCache.getOrLoad(key, async () => {
+    const [img, maskImg, meta] = await Promise.all([
+      loadImage(`./sprites/${code}.webp`),
+      loadImage(`./sprites/${code}.mask.webp`),
+      loadSheetMeta(code),
+    ]);
+    const canvas = await enqueueRecolorWork(() =>
+      buildRecoloredCanvas(img, maskImg, paletteId, meta.regionLuma),
+    );
+    return { canvas, meta };
+  });
 }
 
 export function loadEffects(): Promise<LoadedEffects> {
   if (!effectsPromise) {
     const p = Promise.all([
-      loadImage('./sprites/effects.png'),
+      loadImage('./sprites/effects.webp'),
       fetch('./sprites/effects.json').then((r) => {
         if (!r.ok) throw new Error('Failed to load sprites/effects.json');
         return r.json() as Promise<EffectsMeta>;
@@ -366,7 +506,8 @@ export function resolveFighterFrame(
 
   const act = meta.actions[actionName] ?? meta.actions.idle!;
   const safeIdx = Math.max(0, Math.min(act.frames.length - 1, frameIdx));
-  return { rect: act.frames[safeIdx]!, anchor: act.anchor };
+  const rect = act.frames[safeIdx]!;
+  return { rect, anchor: rect.anchor ?? act.anchor };
 }
 
 export function resolveProjectileSpriteName(characterId: CharacterId, slot: MoveSlot): string {
