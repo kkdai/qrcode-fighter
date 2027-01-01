@@ -21,8 +21,16 @@ import { KeyboardInput } from './input.ts';
 import type { GameMode } from './input.ts';
 import { CURVE_SHORT_LABELS, KIND_LABELS } from './labels.ts';
 import { classifyQrPayload, downloadCanvasPng, renderQrToCanvas } from './qrRender.ts';
-import { createHitFxState, recordHitFx, renderMatch, tickHitFx } from './render.ts';
+import {
+  advanceAmbientTime,
+  computeCanvasResolution,
+  createHitFxState,
+  recordHitFx,
+  renderMatch,
+  tickHitFx,
+} from './render.ts';
 import type { FeedbackSettings, HitFxState, RenderAssets } from './render.ts';
+import { FrameRateMonitor } from './stage.ts';
 import {
   CameraQrScanner,
   decodeQrFromImageFile,
@@ -222,7 +230,21 @@ async function main(): Promise<void> {
     reducedMotion: !feedbackSettings.screenShake || Boolean(reducedMotionQuery?.matches),
   });
   const combatClock = new CombatClock();
+  const fpsMonitor = new FrameRateMonitor();
   const sound = new SoundEngine();
+
+  function syncCanvasResolution(): void {
+    const cssW = canvas.clientWidth || 800;
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const target = computeCanvasResolution(cssW, dpr, fpsMonitor.isDegraded());
+    if (canvas.width !== target.width || canvas.height !== target.height) {
+      canvas.width = target.width;
+      canvas.height = target.height;
+    }
+  }
+  window.addEventListener('resize', syncCanvasResolution);
+  window.addEventListener('orientationchange', syncCanvasResolution);
+  document.addEventListener('fullscreenchange', syncCanvasResolution);
   sound.setEnabled(feedbackSettings.sfx ?? true);
   optSfx.checked = feedbackSettings.sfx ?? true;
   optBlood.checked = feedbackSettings.bloodFx ?? true;
@@ -236,6 +258,7 @@ async function main(): Promise<void> {
   window.addEventListener('touchstart', unlockAudioOnce, { once: true, passive: true });
   window.addEventListener('keydown', unlockAudioOnce, { once: true, passive: true });
   document.addEventListener('visibilitychange', () => {
+    fpsMonitor.onVisibilityBreak();
     if (document.hidden) {
       sound.suspend();
     }
@@ -709,6 +732,8 @@ async function main(): Promise<void> {
     arenaWrap.style.display = 'flex';
     setInBattleClass(true);
     combatClock.reset();
+    fpsMonitor.reset();
+    syncCanvasResolution();
     hitFx = createHitFxState();
     sound.unlock();
     sound.play('matchStart');
@@ -1079,12 +1104,18 @@ async function main(): Promise<void> {
   let lastTime = performance.now();
 
   const loop = (now: number): void => {
-    const frameDt = Math.min(MAX_FRAME_DT_MS, Math.max(0, now - lastTime));
+    const rawDt = Math.max(0, now - lastTime);
+    const frameDt = Math.min(MAX_FRAME_DT_MS, rawDt);
     lastTime = now;
 
     if (activeView === 'battle' && matchState !== null) {
+      if (!document.hidden && fpsMonitor.recordFrame(rawDt)) {
+        syncCanvasResolution();
+      }
       const plan = combatClock.advance(frameDt);
       const effSettings = effectiveFeedbackSettings();
+      hitFx.reducedMotion = Boolean(effSettings.reducedMotion);
+      advanceAmbientTime(hitFx, frameDt);
 
       for (let s = 0; s < plan.simSteps; s += 1) {
         if (matchState.winner === null) {

@@ -25,6 +25,8 @@ export type EffectsMeta = {
 
 export type LoadedSpriteSheet = {
   canvas: HTMLCanvasElement;
+  /** Precomputed warm top/side 1-2px alpha-edge rim light canvas (same size as canvas, zero per-frame pixel reads). */
+  rimCanvas: HTMLCanvasElement;
   meta: SheetMeta;
 };
 
@@ -120,6 +122,62 @@ function applyPaletteSwap(img: HTMLImageElement, paletteId: PaletteId): HTMLCanv
   return canvas;
 }
 
+/**
+ * Precomputes a warm amber-gold rim light overlay on the top & side 1-2px alpha edge
+ * of a sprite sheet. Computed once at load time so render frames never read pixels.
+ */
+function buildWarmRimCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
+  const rim = document.createElement('canvas');
+  rim.width = source.width;
+  rim.height = source.height;
+  const sctx = source.getContext('2d');
+  const rctx = rim.getContext('2d');
+  if (!sctx || !rctx) return rim;
+
+  const w = source.width;
+  const h = source.height;
+  const src = sctx.getImageData(0, 0, w, h).data;
+  const outImg = rctx.createImageData(w, h);
+  const dst = outImg.data;
+
+  const isOpaque = (x: number, y: number): boolean => {
+    if (x < 0 || x >= w || y < 0 || y >= h) return false;
+    return src[(y * w + x) * 4 + 3]! > 20;
+  };
+
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = (y * w + x) * 4;
+      if (src[idx + 3]! <= 20) continue;
+
+      const top1 = !isOpaque(x, y - 1);
+      const top2 = !top1 && !isOpaque(x, y - 2);
+      const side1 = !isOpaque(x - 1, y) || !isOpaque(x + 1, y);
+
+      let alpha = 0;
+      if (top1) {
+        alpha = 255;
+      } else if (top2 && side1) {
+        alpha = 200;
+      } else if (side1) {
+        alpha = 165;
+      } else if (top2) {
+        alpha = 120;
+      }
+
+      if (alpha > 0) {
+        dst[idx] = 255;     // warm amber-gold R
+        dst[idx + 1] = 186; // G
+        dst[idx + 2] = 108; // B
+        dst[idx + 3] = alpha;
+      }
+    }
+  }
+
+  rctx.putImageData(outImg, 0, 0);
+  return rim;
+}
+
 const rawSheetCache = new Map<string, Promise<{ img: HTMLImageElement; meta: SheetMeta }>>();
 const swappedCache = new Map<string, Promise<LoadedSpriteSheet>>();
 let effectsPromise: Promise<LoadedEffects> | null = null;
@@ -147,10 +205,14 @@ export function loadCharacterSprite(
   const key = `${code}:${paletteId}`;
   let promise = swappedCache.get(key);
   if (!promise) {
-    promise = loadRawSheet(code).then(({ img, meta }) => ({
-      canvas: applyPaletteSwap(img, paletteId),
-      meta,
-    }));
+    promise = loadRawSheet(code).then(({ img, meta }) => {
+      const canvas = applyPaletteSwap(img, paletteId);
+      return {
+        canvas,
+        rimCanvas: buildWarmRimCanvas(canvas),
+        meta,
+      };
+    });
     swappedCache.set(key, promise);
   }
   return promise;

@@ -25,7 +25,15 @@ import {
   resolveTrapSpriteName,
 } from './sprites.ts';
 import type { LoadedEffects, LoadedSpriteSheet } from './sprites.ts';
-import { drawNightMarketStage } from './stage.ts';
+import {
+  computeCanvasResolution,
+  computeWarmRimAlpha,
+  drawNightMarketBackground,
+  drawNightMarketForeground,
+} from './stage.ts';
+import type { StageRenderContext } from './stage.ts';
+
+export { computeCanvasResolution };
 
 const CANVAS_W = 800;
 const CANVAS_H = 450;
@@ -200,6 +208,12 @@ export type HitFxState = {
   koZoomWeight: number;
   koLoser: Side | null;
   reducedMotion: boolean;
+  /** Wall-clock ambient animation time in ms (runs independently of state.tick / hitstop / KO) */
+  animTimeMs: number;
+  /** Remaining ms for spectator heavy-hit hop */
+  crowdJumpMs: number;
+  /** Remaining ms for spectator KO cheer (~1500ms) */
+  crowdCheerMs: number;
 };
 
 export type FeedbackSettings = {
@@ -266,7 +280,24 @@ export function createHitFxState(): HitFxState {
     koZoomWeight: 0,
     koLoser: null,
     reducedMotion: false,
+    animTimeMs: 0,
+    crowdJumpMs: 0,
+    crowdCheerMs: 0,
   };
+}
+
+/** Advances independent wall-clock stage animation & crowd reaction timers (even during hitstop/KO). */
+export function advanceAmbientTime(fx: HitFxState, dtMs: number): void {
+  const dt = Math.max(0, dtMs);
+  if (!fx.reducedMotion) {
+    fx.animTimeMs += dt;
+  }
+  if (fx.crowdJumpMs > 0) {
+    fx.crowdJumpMs = Math.max(0, fx.crowdJumpMs - dt);
+  }
+  if (fx.crowdCheerMs > 0) {
+    fx.crowdCheerMs = Math.max(0, fx.crowdCheerMs - dt);
+  }
 }
 
 function spawnDustBurst(
@@ -375,6 +406,13 @@ export function recordHitFx(
         vyPx: 8.8,
         landed: false,
       };
+    }
+
+    // Night-market crowd reactions (strictly visual, never alters MatchState/recordedInputs)
+    if (ev.level === 'ko') {
+      fx.crowdCheerMs = 1500;
+    } else if (ev.level === 'heavy' || ev.level === 'knockdown') {
+      fx.crowdJumpMs = Math.max(fx.crowdJumpMs, 280);
     }
 
     // 2. Attacker melee hit-bounce (projectiles & traps never bounce attacker; whiffs have no event)
@@ -988,6 +1026,13 @@ function drawFighter(
       }
     } else {
       ctx.drawImage(sheet.canvas, rect.x, rect.y, rect.w, rect.h, dx, dy, dw, dh);
+      // Precomputed warm stall-lamp rim light (never reads pixels per frame; skipped during hit white flash)
+      if (sheet.rimCanvas) {
+        const prevAlpha = ctx.globalAlpha;
+        ctx.globalAlpha = prevAlpha * computeWarmRimAlpha(f.x, f.z);
+        ctx.drawImage(sheet.rimCanvas, rect.x, rect.y, rect.w, rect.h, dx, dy, dw, dh);
+        ctx.globalAlpha = prevAlpha;
+      }
     }
     ctx.restore();
   } else {
@@ -1516,6 +1561,11 @@ export function renderMatch(
     updateCamera(fx, state);
   }
 
+  // Apply base HiDPI scale transform so all drawing uses fixed 800x450 logical coordinates
+  const resScale =
+    ctx.canvas && ctx.canvas.width > 0 ? ctx.canvas.width / CANVAS_W : 1;
+  ctx.setTransform(resScale, 0, 0, resScale, 0, 0);
+
   ctx.save();
   let ox = 0;
   let oy = 0;
@@ -1527,6 +1577,9 @@ export function renderMatch(
     ox = fx.shakeDirX * fx.shakeMag * decay * Math.cos(progress * Math.PI * 5);
     oy = fx.shakeMag * 0.35 * decay * Math.sin(progress * Math.PI * 6.5);
   }
+
+  let effectiveCamX = CANVAS_W / 2;
+  let effectiveCamY = CANVAS_H / 2;
 
   if (fx) {
     const zoomKick = fx.reducedMotion ? 0 : fx.camZoomKick;
@@ -1546,16 +1599,27 @@ export function renderMatch(
       const maxX = Math.max(CANVAS_W / 2, CANVAS_W - halfW - padX);
       const minY = Math.min(CANVAS_H / 2, halfH + padY);
       const maxY = Math.max(CANVAS_H / 2, CANVAS_H - halfH - padY);
-      const clampedCamX = Math.max(minX, Math.min(maxX, fx.camX));
-      const clampedCamY = Math.max(minY, Math.min(maxY, fx.camY));
+      effectiveCamX = Math.max(minX, Math.min(maxX, fx.camX));
+      effectiveCamY = Math.max(minY, Math.min(maxY, fx.camY));
 
       ctx.translate(CANVAS_W / 2 + ox, CANVAS_H / 2 + oy);
       ctx.scale(effZoom, effZoom);
-      ctx.translate(-clampedCamX, -clampedCamY);
+      ctx.translate(-effectiveCamX, -effectiveCamY);
     }
   }
 
-  drawNightMarketStage(ctx, state.tick);
+  const stageCtx: StageRenderContext = {
+    camX: effectiveCamX,
+    camY: effectiveCamY,
+    camZoom: fx ? fx.effectiveZoom : 1,
+    resScale,
+    animTimeMs: fx ? fx.animTimeMs : (state.tick / TICKS_PER_SECOND) * 1000,
+    reducedMotion: Boolean(fx?.reducedMotion),
+    crowdJumpMs: fx ? fx.crowdJumpMs : 0,
+    crowdCheerMs: fx ? fx.crowdCheerMs : 0,
+  };
+
+  drawNightMarketBackground(ctx, stageCtx);
   if (fx) {
     drawDustPuffs(ctx, fx);
   }
@@ -1611,6 +1675,7 @@ export function renderMatch(
   if (fx) {
     drawHitFx(ctx, fx);
   }
+  drawNightMarketForeground(ctx, stageCtx);
   ctx.restore();
 
   // Soft, brief full-screen flash on heavy hit / KO (respects screenShake & reducedMotion)
