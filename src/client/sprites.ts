@@ -66,15 +66,133 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function applyPaletteSwap(img: HTMLImageElement, paletteId: PaletteId): HTMLCanvasElement {
+export const SPRITE_CACHE_MAX_ENTRIES = 4;
+
+/**
+ * Pure computation of the warm amber-gold 1-2px top/side alpha-edge rim light buffer.
+ * Operates directly on an RGBA pixel array so callers never need a second canvas getImageData().
+ */
+export function computeWarmRimPixels(
+  src: Uint8ClampedArray,
+  w: number,
+  h: number,
+  dst: Uint8ClampedArray = new Uint8ClampedArray(w * h * 4),
+): Uint8ClampedArray {
+  const isOpaque = (x: number, y: number): boolean => {
+    if (x < 0 || x >= w || y < 0 || y >= h) return false;
+    return src[(y * w + x) * 4 + 3]! > 20;
+  };
+
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = (y * w + x) * 4;
+      if (src[idx + 3]! <= 20) continue;
+
+      const top1 = !isOpaque(x, y - 1);
+      const top2 = !top1 && !isOpaque(x, y - 2);
+      const side1 = !isOpaque(x - 1, y) || !isOpaque(x + 1, y);
+
+      let alpha = 0;
+      if (top1) {
+        alpha = 255;
+      } else if (top2 && side1) {
+        alpha = 200;
+      } else if (side1) {
+        alpha = 165;
+      } else if (top2) {
+        alpha = 120;
+      }
+
+      if (alpha > 0) {
+        dst[idx] = 255;     // warm amber-gold R
+        dst[idx + 1] = 186; // G
+        dst[idx + 2] = 108; // B
+        dst[idx + 3] = alpha;
+      }
+    }
+  }
+
+  return dst;
+}
+
+/**
+ * Bounded LRU cache for async resource promises.
+ * - Updates recency on cache hit.
+ * - Evicts only cache references (never mutates or clears returned values).
+ * - Removes rejected promises so failed loads are never cached.
+ */
+export class PromiseLruCache<K, V> {
+  private readonly map = new Map<K, Promise<V>>();
+  private readonly maxSize: number;
+
+  constructor(maxSize: number) {
+    this.maxSize = Math.max(1, maxSize);
+  }
+
+  size(): number {
+    return this.map.size;
+  }
+
+  has(key: K): boolean {
+    return this.map.has(key);
+  }
+
+  keys(): K[] {
+    return Array.from(this.map.keys());
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  getOrLoad(key: K, loader: () => Promise<V>): Promise<V> {
+    const existing = this.map.get(key);
+    if (existing !== undefined) {
+      // Refresh recency (move to most-recently-used tail of Map)
+      this.map.delete(key);
+      this.map.set(key, existing);
+      return existing;
+    }
+
+    const promise = Promise.resolve().then(loader).catch((err) => {
+      if (this.map.get(key) === promise) {
+        this.map.delete(key);
+      }
+      throw err;
+    });
+
+    this.map.set(key, promise);
+    while (this.map.size > this.maxSize) {
+      const oldest = this.map.keys().next().value;
+      if (oldest === undefined) break;
+      this.map.delete(oldest);
+    }
+
+    return promise;
+  }
+}
+
+function buildSwappedAndRimCanvases(
+  img: HTMLImageElement,
+  paletteId: PaletteId,
+): { canvas: HTMLCanvasElement; rimCanvas: HTMLCanvasElement } {
+  const w = img.width;
+  const h = img.height;
+
   const canvas = document.createElement('canvas');
-  canvas.width = img.width;
-  canvas.height = img.height;
+  canvas.width = w;
+  canvas.height = h;
+  const rimCanvas = document.createElement('canvas');
+  rimCanvas.width = w;
+  rimCanvas.height = h;
+
   const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
+  const rctx = rimCanvas.getContext('2d');
+  if (!ctx) return { canvas, rimCanvas };
 
   ctx.drawImage(img, 0, 0);
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  // Single getImageData readback for both palette swap and warm rim light computation
+  const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
 
   const p = PALETTES[paletteId];
@@ -119,67 +237,18 @@ function applyPaletteSwap(img: HTMLImageElement, paletteId: PaletteId): HTMLCanv
   }
 
   ctx.putImageData(imgData, 0, 0);
-  return canvas;
-}
 
-/**
- * Precomputes a warm amber-gold rim light overlay on the top & side 1-2px alpha edge
- * of a sprite sheet. Computed once at load time so render frames never read pixels.
- */
-function buildWarmRimCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
-  const rim = document.createElement('canvas');
-  rim.width = source.width;
-  rim.height = source.height;
-  const sctx = source.getContext('2d');
-  const rctx = rim.getContext('2d');
-  if (!sctx || !rctx) return rim;
-
-  const w = source.width;
-  const h = source.height;
-  const src = sctx.getImageData(0, 0, w, h).data;
-  const outImg = rctx.createImageData(w, h);
-  const dst = outImg.data;
-
-  const isOpaque = (x: number, y: number): boolean => {
-    if (x < 0 || x >= w || y < 0 || y >= h) return false;
-    return src[(y * w + x) * 4 + 3]! > 20;
-  };
-
-  for (let y = 0; y < h; y += 1) {
-    for (let x = 0; x < w; x += 1) {
-      const idx = (y * w + x) * 4;
-      if (src[idx + 3]! <= 20) continue;
-
-      const top1 = !isOpaque(x, y - 1);
-      const top2 = !top1 && !isOpaque(x, y - 2);
-      const side1 = !isOpaque(x - 1, y) || !isOpaque(x + 1, y);
-
-      let alpha = 0;
-      if (top1) {
-        alpha = 255;
-      } else if (top2 && side1) {
-        alpha = 200;
-      } else if (side1) {
-        alpha = 165;
-      } else if (top2) {
-        alpha = 120;
-      }
-
-      if (alpha > 0) {
-        dst[idx] = 255;     // warm amber-gold R
-        dst[idx + 1] = 186; // G
-        dst[idx + 2] = 108; // B
-        dst[idx + 3] = alpha;
-      }
-    }
+  if (rctx) {
+    const rimImg = rctx.createImageData(w, h);
+    computeWarmRimPixels(d, w, h, rimImg.data);
+    rctx.putImageData(rimImg, 0, 0);
   }
 
-  rctx.putImageData(outImg, 0, 0);
-  return rim;
+  return { canvas, rimCanvas };
 }
 
 const rawSheetCache = new Map<string, Promise<{ img: HTMLImageElement; meta: SheetMeta }>>();
-const swappedCache = new Map<string, Promise<LoadedSpriteSheet>>();
+const swappedCache = new PromiseLruCache<string, LoadedSpriteSheet>(SPRITE_CACHE_MAX_ENTRIES);
 let effectsPromise: Promise<LoadedEffects> | null = null;
 
 function loadRawSheet(code: string): Promise<{ img: HTMLImageElement; meta: SheetMeta }> {
@@ -191,7 +260,14 @@ function loadRawSheet(code: string): Promise<{ img: HTMLImageElement; meta: Shee
         if (!r.ok) throw new Error(`Failed to load sprites/${code}.json`);
         return r.json() as Promise<SheetMeta>;
       }),
-    ]).then(([img, meta]) => ({ img, meta }));
+    ])
+      .then(([img, meta]) => ({ img, meta }))
+      .catch((err) => {
+        if (rawSheetCache.get(code) === promise) {
+          rawSheetCache.delete(code);
+        }
+        throw err;
+      });
     rawSheetCache.set(code, promise);
   }
   return promise;
@@ -203,30 +279,31 @@ export function loadCharacterSprite(
 ): Promise<LoadedSpriteSheet> {
   const code = CHARACTERS[characterId].code;
   const key = `${code}:${paletteId}`;
-  let promise = swappedCache.get(key);
-  if (!promise) {
-    promise = loadRawSheet(code).then(({ img, meta }) => {
-      const canvas = applyPaletteSwap(img, paletteId);
-      return {
-        canvas,
-        rimCanvas: buildWarmRimCanvas(canvas),
-        meta,
-      };
-    });
-    swappedCache.set(key, promise);
-  }
-  return promise;
+  return swappedCache.getOrLoad(key, () =>
+    loadRawSheet(code).then(({ img, meta }) => {
+      const { canvas, rimCanvas } = buildSwappedAndRimCanvases(img, paletteId);
+      return { canvas, rimCanvas, meta };
+    }),
+  );
 }
 
 export function loadEffects(): Promise<LoadedEffects> {
   if (!effectsPromise) {
-    effectsPromise = Promise.all([
+    const p = Promise.all([
       loadImage('./sprites/effects.png'),
       fetch('./sprites/effects.json').then((r) => {
         if (!r.ok) throw new Error('Failed to load sprites/effects.json');
         return r.json() as Promise<EffectsMeta>;
       }),
-    ]).then(([image, meta]) => ({ image, meta }));
+    ])
+      .then(([image, meta]) => ({ image, meta }))
+      .catch((err) => {
+        if (effectsPromise === p) {
+          effectsPromise = null;
+        }
+        throw err;
+      });
+    effectsPromise = p;
   }
   return effectsPromise;
 }
