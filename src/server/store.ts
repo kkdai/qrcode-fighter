@@ -51,7 +51,6 @@ export type MatchRecord = {
 };
 
 export type StoreErrorCode =
-  | 'signup_rate_limited'
   | 'insufficient_scans'
   | 'collection_full'
   | 'fighter_not_found'
@@ -88,7 +87,6 @@ export class StoreError extends Error {
 export const SIGNUP_BONUS = 5;
 export const DAILY_MIN_BALANCE = 3;
 export const MAX_COLLECTION_SIZE = 100;
-export const MAX_SIGNUPS_PER_IP_PER_DAY = 5;
 export const MAX_ACTIVE_MATCHES_PER_PLAYER = 3;
 export const MATCH_TTL_MS = 10 * 60 * 1000;
 export const TRANSFER_TTL_MS = 24 * 60 * 60 * 1000;
@@ -106,7 +104,6 @@ export interface Store {
   createPlayer(params: {
     playerId: string;
     tokenHash: string;
-    ipHash: string;
     nowMs: number;
   }): Promise<PlayerRecord>;
 

@@ -44,7 +44,6 @@ npm run dev      # Vite 開發伺服器（自動 proxy /api 到 :8080）
 - `PORT`：監聽埠（預設 `8080`）
 - `NODE_ENV`：`production` 時強制要求設定 `GEN_SECRET`，未設會拒絕啟動
 - `GEN_SECRET`：角色生成 HMAC 金鑰（正式環境由 Secret Manager 注入）
-- `IP_SALT`：IP 雜湊鹽值（防註冊濫用）
 - `STORE_BACKEND`：`memory` 或 `firestore`（設定 `FIRESTORE_EMULATOR_HOST` 或 `NODE_ENV=production` 時預設使用 `firestore`）
 
 ### Docker 建置

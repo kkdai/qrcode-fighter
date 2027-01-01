@@ -42,7 +42,6 @@ const ERROR_MESSAGES: Record<string, string> = {
   network_error: '連不上伺服器，請檢查網路後重試。',
   insufficient_scans: '掃描次數不足（每日 00:00 自動補至 3 次）。',
   collection_full: '收藏已達上限（100 名），請先刪除不需要的角色。',
-  signup_rate_limited: '此網路今日建立帳號次數已達上限，請明天再試。',
   invalid_qr_hash: 'QR 格式不正確，請重新掃描。',
   invalid_id: '角色或場次編號格式不正確。',
   invalid_mode: '對戰模式不正確。',

@@ -6,7 +6,6 @@ import {
   MATCH_TTL_MS,
   MAX_ACTIVE_MATCHES_PER_PLAYER,
   MAX_COLLECTION_SIZE,
-  MAX_SIGNUPS_PER_IP_PER_DAY,
   SIGNUP_BONUS,
   StoreError,
   TRANSFER_TTL_MS,
@@ -39,7 +38,6 @@ export class MemoryStore implements Store {
   private readonly transfers = new Map<string, TransferRecord>(); // codeHash -> record
   private readonly activeFighterTransfer = new Map<string, string>(); // `${playerId}:${fighterId}` -> codeHash
   private readonly matches = new Map<string, MatchRecord>(); // matchId -> record
-  private readonly ipSignups = new Map<string, number>(); // `${ipHash}:${date}` -> count
   private readonly locks = new Map<string, Promise<void>>();
   private ledgerSeq = 0;
 
@@ -116,19 +114,9 @@ export class MemoryStore implements Store {
   async createPlayer(params: {
     playerId: string;
     tokenHash: string;
-    ipHash: string;
     nowMs: number;
   }): Promise<PlayerRecord> {
-    const dateStr = taipeiDateString(params.nowMs);
-    const rateKey = `${params.ipHash}:${dateStr}`;
-
-    return this.withLock(`ip:${rateKey}`, () => {
-      const count = this.ipSignups.get(rateKey) ?? 0;
-      if (count >= MAX_SIGNUPS_PER_IP_PER_DAY) {
-        throw new StoreError('signup_rate_limited', 429);
-      }
-      this.ipSignups.set(rateKey, count + 1);
-
+    return this.withLock(`player:${params.playerId}`, () => {
       const player: PlayerRecord = {
         playerId: params.playerId,
         tokenHash: params.tokenHash,

@@ -20,7 +20,6 @@ export function defineStoreContractTests(
       await store.createPlayer({
         playerId,
         tokenHash: `th_${playerId}`,
-        ipHash: `ip_${playerId}`,
         nowMs: now,
       });
 
@@ -58,7 +57,6 @@ export function defineStoreContractTests(
       await store.createPlayer({
         playerId,
         tokenHash: `th_${playerId}`,
-        ipHash: `ip_${playerId}`,
         nowMs: now,
       });
 
@@ -133,7 +131,6 @@ export function defineStoreContractTests(
       await store.createPlayer({
         playerId,
         tokenHash: `th_${playerId}`,
-        ipHash: `ip_${playerId}`,
         nowMs: day1,
       });
 
@@ -179,31 +176,15 @@ export function defineStoreContractTests(
       expect(await store.getLedgerSum(playerId)).toBe(3);
     });
 
-    it('enforces IP signup limit (5/day) and match settlement idempotency', async () => {
+    it('enforces match settlement idempotency and active match eviction', async () => {
       const store = await createStore();
       const now = Date.UTC(2026, 5, 10, 4, 0, 0);
-      const ipHash = `ip_limit_${Math.random().toString(16).slice(2, 10)}`;
-
-      let firstPid = '';
-      for (let i = 0; i < 5; i += 1) {
-        const pid = `p_ip_${i}_${Math.random().toString(16).slice(2, 8)}`;
-        if (i === 0) firstPid = pid;
-        await store.createPlayer({
-          playerId: pid,
-          tokenHash: `th_${pid}`,
-          ipHash,
-          nowMs: now,
-        });
-      }
-
-      await expect(
-        store.createPlayer({
-          playerId: `p_ip_6_${Math.random().toString(16).slice(2, 8)}`,
-          tokenHash: `th_6_${Math.random().toString(16).slice(2, 8)}`,
-          ipHash,
-          nowMs: now,
-        }),
-      ).rejects.toMatchObject({ code: 'signup_rate_limited', status: 429 });
+      const firstPid = `p_match_${Math.random().toString(16).slice(2, 8)}`;
+      await store.createPlayer({
+        playerId: firstPid,
+        tokenHash: `th_${firstPid}`,
+        nowMs: now,
+      });
 
       // Create fighter + match + idempotent settle
       const hash = qrHash(`match-qr-${firstPid}`);
@@ -277,7 +258,6 @@ export function defineStoreContractTests(
         await store.createPlayer({
           playerId: pid,
           tokenHash: `th_${pid}`,
-          ipHash: `ip_${pid}`,
           nowMs: now,
         });
       }
@@ -381,7 +361,6 @@ export function defineStoreContractTests(
         await store.createPlayer({
           playerId: tp,
           tokenHash: `th_${tp}`,
-          ipHash: `ip_${tp}`,
           nowMs: now,
         });
         targets.push(tp);

@@ -15,7 +15,7 @@
 `src/server`：單一 Node 服務（Node 內建 http 即可），同時提供 `dist/` 靜態檔與 `/api`。部署 Cloud Run（asia-east1），資料在 Firestore。`GEN_SECRET` 由環境（Secret Manager）提供，未設定時 production 模式拒絕啟動。儲存層是介面，有記憶體實作（測試、本機開發）與 Firestore 實作。
 
 ### 身分
-`POST /api/players` 回傳 `{playerId, token}`；token 是 32 bytes 隨機值，伺服器只存其 SHA-256。之後用 `Authorization: Bearer`。客戶端存 localStorage。目前不做社群登入（清掉瀏覽器資料就失去帳號，畫面要告知）。同一 IP 每日最多註冊 5 個帳號（IP 只存加鹽雜湊）。
+`POST /api/players` 回傳 `{playerId, token}`；token 是 32 bytes 隨機值，伺服器只存其 SHA-256。之後用 `Authorization: Bearer`。客戶端存 localStorage。目前不做社群登入（清掉瀏覽器資料就失去帳號，畫面要告知）。不限制同一 IP 的註冊次數，也不儲存 IP。
 
 ### 次數帳本
 依 SPEC 第 6 節：只增不改的 `ledger`，餘額由帳本加總（可另存快取欄位，但必須在同一交易更新）。signup +5（一次）；每日（UTC+8）第一次讀取或掃描時，若餘額 < 3 補到 3（idempotencyKey = `daily:<playerId>:<yyyy-mm-dd>`）。扣次與建立角色同一交易；`consume` 的 idempotencyKey = `scan:<playerId>:<qrHash>`。刪除角色後重掃同一 QR 不再扣次（帳本已有紀錄），角色回到 Lv.1。收藏上限 100。

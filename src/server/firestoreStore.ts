@@ -7,7 +7,6 @@ import {
   MATCH_TTL_MS,
   MAX_ACTIVE_MATCHES_PER_PLAYER,
   MAX_COLLECTION_SIZE,
-  MAX_SIGNUPS_PER_IP_PER_DAY,
   SIGNUP_BONUS,
   StoreError,
   TRANSFER_TTL_MS,
@@ -65,11 +64,9 @@ export class FirestoreStore implements Store {
   async createPlayer(params: {
     playerId: string;
     tokenHash: string;
-    ipHash: string;
     nowMs: number;
   }): Promise<PlayerRecord> {
     const dateStr = taipeiDateString(params.nowMs);
-    const rateRef = this.db.collection('ip_signups').doc(`${params.ipHash}_${dateStr}`);
     const playerRef = this.playerRef(params.playerId);
     const tokenRef = this.db.collection('tokens').doc(params.tokenHash);
     const signupKey = `signup:${params.playerId}`;
@@ -78,12 +75,6 @@ export class FirestoreStore implements Store {
     const dailyRef = this.ledgerCol(params.playerId).doc(dailyKey);
 
     return this.db.runTransaction(async (tx) => {
-      const rateSnap = await tx.get(rateRef);
-      const count = rateSnap.exists ? ((rateSnap.data()?.count as number) ?? 0) : 0;
-      if (count >= MAX_SIGNUPS_PER_IP_PER_DAY) {
-        throw new StoreError('signup_rate_limited', 429);
-      }
-
       const player: PlayerRecord = {
         playerId: params.playerId,
         tokenHash: params.tokenHash,
@@ -109,7 +100,6 @@ export class FirestoreStore implements Store {
         createdAt: params.nowMs,
       };
 
-      tx.set(rateRef, { count: count + 1, updatedAt: params.nowMs }, { merge: true });
       tx.set(playerRef, player);
       tx.set(tokenRef, { playerId: params.playerId, createdAt: params.nowMs });
       tx.set(ledgerRef, entry);

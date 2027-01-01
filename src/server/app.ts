@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server } from 'node:http';
@@ -35,7 +35,6 @@ const MIME_TYPES: Record<string, string> = {
 export type ServerOptions = {
   store: Store;
   genSecret: string;
-  ipSalt?: string;
   staticDir?: string;
   now?: () => number;
   silentLog?: boolean;
@@ -47,7 +46,6 @@ export type ApiRequest = {
   headers: Record<string, string | undefined>;
   rawBody: Buffer;
   bodyTooLarge?: boolean;
-  ip: string;
 };
 
 export type ApiResponse = {
@@ -58,33 +56,6 @@ export type ApiResponse = {
 
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-export function deriveIpSalt(genSecret: string, explicitIpSalt?: string): string {
-  if (explicitIpSalt && explicitIpSalt.length > 0) {
-    return explicitIpSalt;
-  }
-  return createHmac('sha256', genSecret).update('qrf:ip-salt:v1', 'utf8').digest('hex');
-}
-
-/**
- * Cloud Run appends the real client IP as the last entry in X-Forwarded-For;
- * earlier entries can be spoofed by the client.
- */
-export function extractClientIp(
-  xForwardedFor: string | undefined,
-  remoteAddress: string | undefined,
-): string {
-  if (typeof xForwardedFor === 'string' && xForwardedFor.length > 0) {
-    const parts = xForwardedFor
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    if (parts.length > 0) {
-      return parts[parts.length - 1]!;
-    }
-  }
-  return remoteAddress ?? 'unknown';
 }
 
 export function isValidEntityId(id: unknown): id is string {
@@ -180,7 +151,6 @@ export function createRequestHandler(
   options: ServerOptions,
 ): (req: ApiRequest) => Promise<ApiResponse> {
   const { store, genSecret } = options;
-  const ipSalt = deriveIpSalt(genSecret, options.ipSalt);
   const staticDir = options.staticDir;
   const now = options.now ?? (() => Date.now());
 
@@ -223,10 +193,8 @@ export function createRequestHandler(
         const playerId = `p_${randomBytes(12).toString('hex')}`;
         const token = randomBytes(32).toString('hex');
         const tokenHash = sha256Hex(token);
-        const clientIp = extractClientIp(req.headers['x-forwarded-for'], req.ip);
-        const ipHash = sha256Hex(`${ipSalt}:${clientIp}`);
 
-        await store.createPlayer({ playerId, tokenHash, ipHash, nowMs: now() });
+        await store.createPlayer({ playerId, tokenHash, nowMs: now() });
         return jsonResponse(201, { playerId, token });
       }
 
@@ -502,12 +470,11 @@ export function createServerApp(options: ServerOptions): Server {
     const method = req.method ?? 'GET';
     const url = req.url ?? '/';
 
-    // Capture headers & remote IP BEFORE reading body (socket may close mid-body)
+    // Capture headers BEFORE reading body (socket may close mid-body)
     const headers: Record<string, string | undefined> = {};
     for (const [k, v] of Object.entries(req.headers)) {
       headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
     }
-    const ip = extractClientIp(headers['x-forwarded-for'], req.socket?.remoteAddress);
 
     void (async () => {
       try {
@@ -524,7 +491,6 @@ export function createServerApp(options: ServerOptions): Server {
                 url,
                 headers,
                 rawBody: bodyRes.buffer,
-                ip,
               });
 
         if (!res.writableEnded && !res.destroyed) {

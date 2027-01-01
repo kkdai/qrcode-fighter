@@ -41,7 +41,6 @@ function main(): void {
   const server = createServerApp({
     store,
     genSecret,
-    ipSalt: process.env.IP_SALT,
     staticDir,
   });
 

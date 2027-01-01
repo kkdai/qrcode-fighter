@@ -10,7 +10,7 @@ import { cpuInput, createMatch, MAX_TICKS, step, TICKS_PER_SECOND } from '../sim
 import type { Input } from '../sim/index.ts';
 import { ServerFighterSource } from '../client/serverFighterSource.ts';
 import type { StorageLike } from '../client/fighterSource.ts';
-import { createRequestHandler, createServerApp, deriveIpSalt, extractClientIp } from './app.ts';
+import { createRequestHandler, createServerApp } from './app.ts';
 import { FirestoreStore } from './firestoreStore.ts';
 import { MemoryStore } from './memoryStore.ts';
 import { defineStoreContractTests } from './storeContract.ts';
@@ -44,12 +44,11 @@ describe('M4 HTTP API & replay settlement', () => {
   const dispatch = createRequestHandler({
     store,
     genSecret: 'm4-test-server-secret',
-    ipSalt: 'm4-test-salt',
     now: () => currentTime,
     silentLog: true,
   });
 
-  function makeFetch(clientIp = '10.0.0.1'): typeof fetch {
+  function makeFetch(): typeof fetch {
     return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = init?.method ?? 'GET';
@@ -60,11 +59,10 @@ describe('M4 HTTP API & replay settlement', () => {
           headers[k.toLowerCase()] = v;
         });
       }
-      const ip = headers['x-forwarded-for'] ?? clientIp;
       const rawBody =
         typeof init?.body === 'string' ? Buffer.from(init.body, 'utf8') : Buffer.alloc(0);
 
-      const res = await dispatch({ method, url, headers, rawBody, ip });
+      const res = await dispatch({ method, url, headers, rawBody });
       return new Response(new Uint8Array(res.body), {
         status: res.status,
         headers: res.headers,
@@ -72,25 +70,25 @@ describe('M4 HTTP API & replay settlement', () => {
     }) as typeof fetch;
   }
 
-  async function signupPlayer(ip = '10.0.0.1'): Promise<{ playerId: string; token: string }> {
-    const res = await makeFetch(ip)('/api/players', { method: 'POST' });
+  async function signupPlayer(): Promise<{ playerId: string; token: string }> {
+    const res = await makeFetch()('/api/players', { method: 'POST' });
     expect(res.status).toBe(201);
     return (await res.json()) as { playerId: string; token: string };
   }
 
   it('serves GET /api/health with 200 {ok:true} without auth or store access', async () => {
-    const res = await makeFetch('10.0.0.1')('/api/health');
+    const res = await makeFetch()('/api/health');
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
   });
 
   it('rejects unauthenticated requests and invalid qrHash with clean {error: code} JSON', async () => {
-    const f = makeFetch('10.0.0.10');
+    const f = makeFetch();
     const noAuth = await f('/api/me');
     expect(noAuth.status).toBe(401);
     expect(await noAuth.json()).toEqual({ error: 'unauthorized' });
 
-    const { token } = await signupPlayer('10.0.0.10');
+    const { token } = await signupPlayer();
     const badScan = await f('/api/scans', {
       method: 'POST',
       headers: {
@@ -104,8 +102,8 @@ describe('M4 HTTP API & replay settlement', () => {
   });
 
   it('handles 20 concurrent scans of the same QR via API (1 charge, 1 fighter)', async () => {
-    const f = makeFetch('10.0.0.20');
-    const { token } = await signupPlayer('10.0.0.20');
+    const f = makeFetch();
+    const { token } = await signupPlayer();
     const hash = qrHash('http-same-qr');
 
     const responses = await Promise.all(
@@ -132,8 +130,8 @@ describe('M4 HTTP API & replay settlement', () => {
   });
 
   it('never allows negative balance on 10 concurrent scans of different QRs via API', async () => {
-    const f = makeFetch('10.0.0.21');
-    const { token } = await signupPlayer('10.0.0.21');
+    const f = makeFetch();
+    const { token } = await signupPlayer();
 
     const statuses = await Promise.all(
       Array.from({ length: 10 }, (_, i) =>
@@ -160,8 +158,8 @@ describe('M4 HTTP API & replay settlement', () => {
   });
 
   it('rejects forged/unfinished/foreign/expired match settlements and settles valid replay once via ServerFighterSource', async () => {
-    const clientA = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.0.0.30'));
-    const clientB = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.0.0.31'));
+    const clientA = new ServerFighterSource('', new MemoryStorage(), makeFetch());
+    const clientB = new ServerFighterSource('', new MemoryStorage(), makeFetch());
 
     const scanA = await clientA.scan(qrHash('replay-fighter-A'));
     expect(scanA.charged).toBe(true);
@@ -227,34 +225,32 @@ describe('M4 HTTP API & replay settlement', () => {
     });
   });
 
-  it('uses last X-Forwarded-For IP so spoofed prefixes cannot bypass 5/day signup limit and derives IP_SALT from GEN_SECRET', async () => {
-    expect(extractClientIp('1.2.3.4, 203.0.113.55', '127.0.0.1')).toBe('203.0.113.55');
-    expect(extractClientIp(undefined, '127.0.0.1')).toBe('127.0.0.1');
+  it('allows 20 consecutive POST /api/players from the same source with unique playerId/token and balance 5', async () => {
+    const f = makeFetch();
+    const playerIds = new Set<string>();
+    const tokens = new Set<string>();
 
-    // deriveIpSalt uses HMAC(GEN_SECRET) when IP_SALT is unset (never a hardcoded constant)
-    const saltA = deriveIpSalt('secret-A');
-    const saltB = deriveIpSalt('secret-B');
-    expect(saltA).toMatch(/^[0-9a-f]{64}$/);
-    expect(saltA).not.toBe(saltB);
-    expect(deriveIpSalt('secret-A', 'custom-salt')).toBe('custom-salt');
-
-    // 5 signups with different spoofed X-Forwarded-For prefixes but same real tail IP
-    const realIp = '203.0.113.99';
-    for (let i = 0; i < 5; i += 1) {
-      const res = await makeFetch('127.0.0.1')('/api/players', {
+    for (let i = 0; i < 20; i += 1) {
+      const res = await f('/api/players', {
         method: 'POST',
-        headers: { 'X-Forwarded-For': `198.51.100.${i + 1}, ${realIp}` },
+        headers: { 'X-Forwarded-For': '203.0.113.99' },
       });
       expect(res.status).toBe(201);
+      const { playerId, token } = (await res.json()) as { playerId: string; token: string };
+      playerIds.add(playerId);
+      tokens.add(token);
+
+      const meRes = await f('/api/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(meRes.status).toBe(200);
+      const me = (await meRes.json()) as { playerId: string; balance: number };
+      expect(me.playerId).toBe(playerId);
+      expect(me.balance).toBe(5);
     }
 
-    // 6th signup with yet another spoofed prefix -> MUST be rate-limited (429)!
-    const blocked = await makeFetch('127.0.0.1')('/api/players', {
-      method: 'POST',
-      headers: { 'X-Forwarded-For': `192.0.2.77, ${realIp}` },
-    });
-    expect(blocked.status).toBe(429);
-    expect(await blocked.json()).toEqual({ error: 'signup_rate_limited' });
+    expect(playerIds.size).toBe(20);
+    expect(tokens.size).toBe(20);
   });
 
   it('refuses to start in production mode when GEN_SECRET or FIRESTORE_DATABASE is unset', () => {
@@ -274,8 +270,8 @@ describe('M4 HTTP API & replay settlement', () => {
   });
 
   it('rejects malformed entity IDs (bad %, /, __reserved__, .., too long) with 400/404, never 500', async () => {
-    const f = makeFetch('10.0.0.40');
-    const { token } = await signupPlayer('10.0.0.40');
+    const f = makeFetch();
+    const { token } = await signupPlayer();
     const headers = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
@@ -303,8 +299,8 @@ describe('M4 HTTP API & replay settlement', () => {
   });
 
   it('supports challenge cards (QRFC1:) without leaking qrHash/playerId, rejects tampered cards 400, and settles challenge matches', async () => {
-    const srcA = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.9.0.1'));
-    const srcB = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.9.0.2'));
+    const srcA = new ServerFighterSource('', new MemoryStorage(), makeFetch());
+    const srcB = new ServerFighterSource('', new MemoryStorage(), makeFetch());
 
     const scanA = await srcA.scan(qrHash('card-owner-a'));
     const scanB = await srcB.scan(qrHash('card-challenger-b'));
@@ -366,8 +362,8 @@ describe('M4 HTTP API & replay settlement', () => {
   });
 
   it('supports one-time transfer codes (QRFM1:) via HTTP & ServerFighterSource and rejects invalid format 400', async () => {
-    const srcA = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.10.0.1'));
-    const srcB = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.10.0.2'));
+    const srcA = new ServerFighterSource('', new MemoryStorage(), makeFetch());
+    const srcB = new ServerFighterSource('', new MemoryStorage(), makeFetch());
 
     const scanA = await srcA.scan(qrHash('transfer-http-fighter'));
     const { code, expiresAt } = await srcA.createTransferCode(scanA.fighter.id);
@@ -395,7 +391,7 @@ describe('M4 HTTP API & replay settlement', () => {
   });
 
   it('returns isNew=true on first free sample QR scan and isNew=false on repeat via ServerFighterSource', async () => {
-    const src = new ServerFighterSource('', new MemoryStorage(), makeFetch('10.11.0.1'));
+    const src = new ServerFighterSource('', new MemoryStorage(), makeFetch());
 
     const first = await src.scan(SAMPLE_QR_HASH);
     expect(first.isNew).toBe(true);
@@ -428,7 +424,6 @@ describe('M4 HTTP API & replay settlement', () => {
     await legacyStore.createPlayer({
       playerId: p2,
       tokenHash: 'th_legacy_mem_rx',
-      ipHash: 'ip_legacy_mem_rx',
       nowMs: now,
     });
 
@@ -517,7 +512,6 @@ describe('M4 HTTP API & replay settlement', () => {
       await fsStore.createPlayer({
         playerId: p2,
         tokenHash: `th_${p2}`,
-        ipHash: `ip_${p2}`,
         nowMs: now,
       });
 
