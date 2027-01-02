@@ -653,7 +653,7 @@ describe('M2 combat edge-case rules (from COMBAT.md)', () => {
       ...makeFighter(0, [0, 3, 5]),
       base: { hp: 1001, atk: 100, def: 100 },
     };
-    expect(signatureSlot(fA)).toBe(3);
+    expect(signatureSlot(fA, 1)).toBe(3);
 
     const base = createMatch({
       fighters: [
@@ -663,9 +663,32 @@ describe('M2 combat edge-case rules (from COMBAT.md)', () => {
       seed: 42,
       singleSpecial: true,
     });
+    // signatureRule omitted must be bit-for-bit identical to signatureRule: 1
+    const baseRule1 = createMatch({
+      fighters: [
+        { fighter: fA, level: 1 },
+        { fighter: makeFighter(1, [0, 1, 2]), level: 1 },
+      ],
+      seed: 42,
+      singleSpecial: true,
+      signatureRule: 1,
+    });
+    expect(base).toEqual(baseRule1);
     expect(base.singleSpecial).toBe(true);
     expect(getUsableSpecials(base.fighters[0], true)).toHaveLength(1);
     expect(getUsableSpecials(base.fighters[0], true)[0]!.slot).toBe(3);
+
+    // Rule 2 picks signatureSlot(f, 2) cleanly
+    const rule2Match = createMatch({
+      fighters: [
+        { fighter: fA, level: 1 },
+        { fighter: makeFighter(1, [0, 1, 2]), level: 1 },
+      ],
+      seed: 42,
+      singleSpecial: true,
+      signatureRule: 2,
+    });
+    expect(getUsableSpecials(rule2Match.fighters[0], true)[0]!.slot).toBe(signatureSlot(fA, 2));
 
     // Trigger with defend+attack (no dir), defend+right+attack, defend+up+attack, defend+down+attack -> all fire slot 3!
     const inputsToTest: Input[] = [

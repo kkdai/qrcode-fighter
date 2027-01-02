@@ -1,6 +1,6 @@
 import { signatureSlot } from '../gen/generate.ts';
 import { statsAtLevel } from '../gen/growth.ts';
-import type { MoveSlot } from '../gen/types.ts';
+import type { MoveSlot, SignatureRule } from '../gen/types.ts';
 import { ACTIONS } from './actions.ts';
 import { getSpecial } from './specials.ts';
 import type { SpecialEffect, SpecialSpec } from './specials.ts';
@@ -143,9 +143,10 @@ function createFighterState(
   x: number,
   facing: Facing,
   singleSpecial: boolean,
+  signatureRule: SignatureRule,
 ): FighterState {
   const stats = statsAtLevel(config.fighter, config.level);
-  const sigSlot = singleSpecial ? signatureSlot(config.fighter) : null;
+  const sigSlot = singleSpecial ? signatureSlot(config.fighter, signatureRule) : null;
   const sigIdx =
     sigSlot !== null
       ? (Math.max(0, config.fighter.moves.indexOf(sigSlot)) as 0 | 1 | 2)
@@ -194,12 +195,13 @@ function createFighterState(
 export function createMatch(config: MatchConfig): MatchState {
   const seed = ((config.seed ?? 1) >>> 0) || 1;
   const singleSpecial = config.singleSpecial === true;
+  const signatureRule: SignatureRule = config.signatureRule ?? 1;
   return {
     tick: 0,
     rng: seed,
     fighters: [
-      createFighterState(config.fighters[0], START_X_A, 1, singleSpecial),
-      createFighterState(config.fighters[1], START_X_B, -1, singleSpecial),
+      createFighterState(config.fighters[0], START_X_A, 1, singleSpecial, signatureRule),
+      createFighterState(config.fighters[1], START_X_B, -1, singleSpecial, signatureRule),
     ],
     projectiles: [],
     traps: [],

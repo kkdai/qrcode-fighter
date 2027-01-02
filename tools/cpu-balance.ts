@@ -188,6 +188,7 @@ export function benchmarkSkill(
       ],
       seed: 1000 + m * 31 + skill * 7,
       singleSpecial: true,
+      signatureRule: 2,
     });
 
     let prevCpuSeq = state.fighters[1].attackSeq;
@@ -262,6 +263,7 @@ function runCpuMirror(fA: Fighter, fB: Fighter, seed: number): 0 | 1 | 'draw' {
     ],
     seed,
     singleSpecial: true,
+    signatureRule: 1,
   });
   while (state.winner === null && state.tick < MAX_TICKS) {
     const inA = cpuInput(state, 0, 9);

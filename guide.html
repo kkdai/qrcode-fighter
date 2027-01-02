@@ -444,6 +444,7 @@
         <ul>
           <li>到「<strong>掃描 QR</strong>」頁，可用手機相機掃描，或直接<strong>上傳含有 QRCode 的圖片</strong>。</li>
           <li><strong>同一個 QRCode 永遠對應同一名角色</strong>。角色外觀、<span data-const="paletteCount">12</span> 種配色、專屬絕招、基礎素質與成長類型都由這個 QRCode 決定；同角色的不同 QRCode 可能抽到不同絕招。</li>
+          <li><strong>絕招稀有度</strong>：每名角色的 6 招分為三級——<strong>精英（約 3%）</strong>、<strong>稀有（約 22%）</strong>、<strong>普通（約 75%）</strong>。各角色精英絕招為：鐵衛「破甲重斬」、嵐葉「亂舞雙刃」、緋羽「護身架勢」、曜獅「日輪掌」、青禾「橡杖斬」、深藍「漩渦摔」。</li>
           <li>你的 QRCode 原文只在手機或電腦本機處理，<strong>不會上傳或儲存原文</strong>。</li>
         </ul>
 
@@ -472,7 +473,7 @@
         <ul>
           <li><strong>左搖桿</strong>：8 方向移動。往左或往右<strong>推到底</strong>，或快速連推兩次就會<strong>奔跑</strong>。</li>
           <li><strong>攻 / 跳 / 防</strong>：大顆紅色「攻」出拳、「跳」跳躍、「防」防禦。</li>
-          <li><strong>3 顆特技鈕</strong>：直接點一下就能出招，不需組合鍵；按鈕上會顯示招名與冷卻秒數。</li>
+          <li><strong>1 顆專屬絕招鈕</strong>：直接點一下就能出招，不需組合鍵；按鈕上會顯示招名、圖示與冷卻秒數（精英絕招帶有金色光邊）。</li>
         </ul>
 
         <div class="annotated-wrap">
@@ -519,9 +520,9 @@
         <ul>
           <li><strong>三段連拳</strong>：連續按「攻」可打出三段拳，<strong>第三下會把對手擊倒</strong>。</li>
           <li><strong>跑攻與跳攻</strong>：奔跑中按攻、或在空中按攻，打中對手都會<strong>直接擊倒</strong>（若對手成功防禦或開著護盾則不會倒）。</li>
-          <li><strong>防禦</strong>：只能擋住來自<strong>正面</strong>的攻擊，擋下後傷害只剩原本的 <strong>1/5</strong>。注意：範圍類特技（大槌落、爆米香、雷擊落、破土根、花粉霧、熱浪扇）是以<strong>招式落點中心</strong>來判斷前後；如果落點在你身後（例如你站得比落點更靠近對手），就算面向對手防禦也會吃全額傷害。</li>
-          <li><strong>護盾與抓投</strong>：護盾類特技（鐵板盾、絕緣護罩）生效期間不只大幅減傷，也<strong>不會硬直、不會倒地</strong>；而「抓投」類特技會<strong>無視防禦與護盾</strong>，看到對手一直防禦或開盾時很好用。</li>
-          <li><strong>連擊保護</strong>：同一招的多段攻擊（如百鍊連打、限時連踢）只算 1 下；<strong>連續被 3 個不同的出招打中</strong>時，第 3 下必定倒地，不會被連打到無法動彈。</li>
+          <li><strong>防禦</strong>：只能擋住來自<strong>正面</strong>的攻擊，擋下後傷害只剩原本的 <strong>1/5</strong>。注意：範圍類絕招（天墜斬、迴旋踢、迴弓掃、箭雨、天雷落、破土根、花粉霧）是以<strong>招式落點中心</strong>來判斷前後；如果落點在你身後（例如你站得比落點更靠近對手），就算面向對手防禦也會吃全額傷害。</li>
+          <li><strong>護盾與抓投</strong>：護盾類絕招（護身架勢、曜日護盾）生效期間不只大幅減傷，也<strong>不會硬直、不會倒地</strong>；而「抓投」類絕招會<strong>無視防禦與護盾</strong>，看到對手一直防禦或開盾時很好用。</li>
+          <li><strong>連擊保護</strong>：同一招的多段攻擊（如百鍊連斬、亂舞雙刃）只算 1 下；<strong>連續被 3 個不同的出招打中</strong>時，第 3 下必定倒地，不會被連打到無法動彈。</li>
           <li><strong>無敵時間</strong>：被擊倒飛在空中、倒地與起身的過程中，對手打不到你。</li>
           <li><strong>上下縱深</strong>：場地有前後深淺，要先上下走位對齊對手才打得到。</li>
           <li><strong>勝負判定</strong>：每場 <strong><span data-const="matchSeconds">90</span> 秒</strong>，先讓對手血量歸零就贏；時間到則比較雙方<strong>剩餘血量比例</strong>，相同為平手。</li>

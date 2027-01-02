@@ -280,6 +280,7 @@ export class MemoryStore implements Store {
     useCpuSkill?: boolean;
     ranked?: boolean;
     singleSpecial?: boolean;
+    signatureRule?: 1 | 2;
     nowMs: number;
   }): Promise<MatchRecord> {
     return this.withLock(`player:${params.playerId}`, () => {
@@ -347,6 +348,7 @@ export class MemoryStore implements Store {
             }
           : {}),
         ...(params.singleSpecial ? { singleSpecial: true } : {}),
+        ...(params.singleSpecial && params.signatureRule === 2 ? { signatureRule: 2 } : {}),
       };
       activeMatches.push({ matchId: params.matchId, expiresAt });
       player.activeMatches = activeMatches;

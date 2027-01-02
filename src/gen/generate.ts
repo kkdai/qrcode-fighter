@@ -7,6 +7,7 @@ import {
   MOVE_COMBINATIONS,
   PALETTE_COUNT,
   RULE_VERSION,
+  getMoveTier,
 } from './registry.ts';
 import type {
   CharacterId,
@@ -15,18 +16,97 @@ import type {
   MoveSlot,
   MoveTriple,
   PaletteId,
+  SignatureRule,
   Stats,
 } from './types.ts';
 
 export { applyXp, statsAtLevel, xpToNext, XP_DRAW, XP_LOSS, XP_WIN } from './growth.ts';
 
+export type SignatureSlotFighter = Pick<
+  Fighter,
+  'characterId' | 'moves' | 'base' | 'paletteId' | 'growthId'
+>;
+
+export const SIGNATURE_ELITE_ROLL_PCT = 6;
+export const SIGNATURE_RARE_WEIGHT = 1;
+export const SIGNATURE_COMMON_WEIGHT = 3;
+
+function mixUint32(h: number, v: number): number {
+  let x = (h ^ (v >>> 0)) >>> 0;
+  x = Math.imul(x, 0x85ebca6b) >>> 0;
+  x ^= x >>> 13;
+  x = Math.imul(x, 0xc2b2ae35) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+
 /**
- * Deterministically picks the fighter's single signature move slot from its 3-move triple
- * using base stats: moves[(hp + atk + def) % 3].
+ * Deterministically picks the fighter's single signature move slot from its 3-move triple.
+ * - Rule 1 (legacy): moves[(hp + atk + def) % 3]
+ * - Rule 2 (rarity-weighted, default): pure uint32 mix of characterId, moves, base, paletteId, growthId
+ *   yielding ~3% elite, ~22% rare, ~75% common per character.
  */
-export function signatureSlot(fighter: Pick<Fighter, 'moves' | 'base'>): MoveSlot {
-  const idx = (fighter.base.hp + fighter.base.atk + fighter.base.def) % 3;
-  return fighter.moves[idx]!;
+export function signatureSlot(
+  fighter: SignatureSlotFighter,
+  rule: SignatureRule = 2,
+): MoveSlot {
+  if (rule === 1) {
+    const idx = (fighter.base.hp + fighter.base.atk + fighter.base.def) % 3;
+    return fighter.moves[idx]!;
+  }
+
+  let h = 0x811c9dc5;
+  h = mixUint32(h, fighter.characterId);
+  h = mixUint32(h, fighter.moves[0]);
+  h = mixUint32(h, fighter.moves[1]);
+  h = mixUint32(h, fighter.moves[2]);
+  h = mixUint32(h, fighter.base.hp);
+  h = mixUint32(h, fighter.base.atk);
+  h = mixUint32(h, fighter.base.def);
+  h = mixUint32(h, fighter.paletteId);
+  h = mixUint32(h, fighter.growthId);
+
+  const roll1 = mixUint32(h, 0x9e3779b9);
+  const roll2 = mixUint32(h, 0x7f4a7c15);
+
+  let eliteSlot: MoveSlot | null = null;
+  for (const s of fighter.moves) {
+    if (getMoveTier(fighter.characterId, s) === 'elite') {
+      eliteSlot = s;
+      break;
+    }
+  }
+
+  let candidates: MoveSlot[];
+  if (eliteSlot !== null) {
+    if (roll1 % 100 < SIGNATURE_ELITE_ROLL_PCT) {
+      return eliteSlot;
+    }
+    candidates = fighter.moves.filter((s) => s !== eliteSlot);
+  } else {
+    candidates = [fighter.moves[0], fighter.moves[1], fighter.moves[2]];
+  }
+
+  let totalWeight = 0;
+  const weights: number[] = [];
+  for (const s of candidates) {
+    const w =
+      getMoveTier(fighter.characterId, s) === 'rare'
+        ? SIGNATURE_RARE_WEIGHT
+        : SIGNATURE_COMMON_WEIGHT;
+    weights.push(w);
+    totalWeight += w;
+  }
+
+  const pick = roll2 % totalWeight;
+  let acc = 0;
+  for (let i = 0; i < candidates.length; i += 1) {
+    acc += weights[i]!;
+    if (pick < acc) {
+      return candidates[i]!;
+    }
+  }
+  return candidates[candidates.length - 1]!;
 }
 
 const QR_HASH_PATTERN = /^[0-9a-f]{64}$/;

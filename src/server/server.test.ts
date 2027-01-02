@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Firestore } from '@google-cloud/firestore';
 import { describe, expect, it } from 'vitest';
-import { generateFighter, qrHash, SAMPLE_QR_HASH } from '../gen/generate.ts';
+import { generateFighter, qrHash, SAMPLE_QR_HASH, signatureSlot } from '../gen/generate.ts';
 import { cpuInput, createMatch, MAX_TICKS, step, TICKS_PER_SECOND } from '../sim/index.ts';
 import type { Input } from '../sim/index.ts';
 import { ServerFighterSource } from '../client/serverFighterSource.ts';
@@ -189,6 +189,7 @@ describe('M4 HTTP API & replay settlement', () => {
       fighters: started.fighters,
       seed: started.seed,
       singleSpecial: started.singleSpecial,
+      signatureRule: started.signatureRule ?? 1,
     });
     const inputs: Input[] = [];
     while (state.winner === null && state.tick < MAX_TICKS) {
@@ -354,6 +355,7 @@ describe('M4 HTTP API & replay settlement', () => {
       fighters: started.fighters,
       seed: started.seed,
       singleSpecial: started.singleSpecial,
+      signatureRule: started.signatureRule ?? 1,
     });
     const inputs: Input[] = [];
     while (simState.winner === null && inputs.length < MAX_TICKS) {
@@ -866,5 +868,181 @@ describe('Real HTTP/TCP socket crash hardening', () => {
       rawBody: Buffer.from(JSON.stringify({ inputs: ssInputs })),
     });
     expect(ssSettle.status).toBe(200);
+  });
+
+  it('supports signatureRule 1 (old tab) vs rule 2 (new client) replay divergence and tolerates invalid signatureRuleSupported', async () => {
+    const store = new MemoryStore();
+    let clock = Date.UTC(2026, 9, 1, 10, 0, 0);
+    const secret = 'sig-rule-compat-secret';
+    const handle = createRequestHandler({
+      store,
+      genSecret: secret,
+      now: () => clock,
+    });
+
+    const pRes = await handle({
+      method: 'POST',
+      url: '/api/players',
+      headers: {},
+      rawBody: Buffer.alloc(0),
+    });
+    const { token } = JSON.parse(pRes.body.toString('utf8')) as { token: string };
+    const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+
+    // Find a QR whose fighter picks DIFFERENT signature slots under rule 1 vs rule 2
+    let divergeHash = '';
+    for (let i = 0; i < 200; i += 1) {
+      const h = qrHash(`sig-diverge-${i}`);
+      const gen = generateFighter(h, secret);
+      if (signatureSlot(gen, 1) !== signatureSlot(gen, 2)) {
+        divergeHash = h;
+        break;
+      }
+    }
+    expect(divergeHash.length).toBe(64);
+
+    const scanRes = await handle({
+      method: 'POST',
+      url: '/api/scans',
+      headers: auth,
+      rawBody: Buffer.from(JSON.stringify({ qrHash: divergeHash })),
+    });
+    expect(scanRes.status).toBe(200);
+    const { fighter } = JSON.parse(scanRes.body.toString('utf8')) as {
+      fighter: { id: string } & Parameters<typeof signatureSlot>[0];
+    };
+    const slotR1 = signatureSlot(fighter, 1);
+    const slotR2 = signatureSlot(fighter, 2);
+    expect(slotR1).not.toBe(slotR2);
+
+    // 1) Invalid signatureRuleSupported values never cause 500 -> safely default to rule 1 (omitted)
+    for (const badVal of ['2', 99, null, { v: 2 }, -1]) {
+      const r = await handle({
+        method: 'POST',
+        url: '/api/matches',
+        headers: auth,
+        rawBody: Buffer.from(
+          JSON.stringify({
+            fighterId: fighter.id,
+            mode: 'free',
+            cpuSkillSupported: true,
+            singleSpecialSupported: true,
+            signatureRuleSupported: badVal,
+          }),
+        ),
+      });
+      expect(r.status).toBe(201);
+      const body = JSON.parse(r.body.toString('utf8')) as Record<string, unknown>;
+      expect('signatureRule' in body).toBe(false);
+    }
+
+    // 2) Old tab (only sends singleSpecialSupported: true) -> starts rule 1, fires slotR1, settles 200
+    const oldRes = await handle({
+      method: 'POST',
+      url: '/api/matches',
+      headers: auth,
+      rawBody: Buffer.from(
+        JSON.stringify({
+          fighterId: fighter.id,
+          mode: 'free',
+          cpuSkillSupported: true,
+          singleSpecialSupported: true,
+        }),
+      ),
+    });
+    expect(oldRes.status).toBe(201);
+    const oldBody = JSON.parse(oldRes.body.toString('utf8')) as {
+      matchId: string;
+      seed: number;
+      fighters: [Parameters<typeof createMatch>[0]['fighters'][0], Parameters<typeof createMatch>[0]['fighters'][1]];
+      cpuSkill: number;
+      singleSpecial?: boolean;
+      signatureRule?: 1 | 2;
+    };
+    expect(oldBody.singleSpecial).toBe(true);
+    expect(oldBody.signatureRule).toBeUndefined();
+
+    let stOld = createMatch({
+      fighters: oldBody.fighters,
+      seed: oldBody.seed,
+      singleSpecial: true,
+      signatureRule: 1,
+    });
+    const oldInputs: Input[] = [];
+    let firedOldSlot: number | null = null;
+    while (stOld.winner === null && stOld.tick < MAX_TICKS) {
+      const inA = stOld.tick === 10 ? (1 << 6) | (1 << 4) : cpuInput(stOld, 0, 9);
+      const inB = cpuInput(stOld, 1, oldBody.cpuSkill);
+      oldInputs.push(inA);
+      stOld = step(stOld, [inA, inB]);
+      if (stOld.fighters[0].action === 'special' && stOld.fighters[0].specialSlot !== null) {
+        firedOldSlot = stOld.fighters[0].specialSlot;
+      }
+    }
+    expect(firedOldSlot).toBe(slotR1);
+    expect(stOld.winner).not.toBeNull();
+    clock += Math.ceil((stOld.tick / TICKS_PER_SECOND) * 1000) + 1000;
+    const oldSettle = await handle({
+      method: 'POST',
+      url: `/api/matches/${oldBody.matchId}/result`,
+      headers: auth,
+      rawBody: Buffer.from(JSON.stringify({ inputs: oldInputs })),
+    });
+    expect(oldSettle.status).toBe(200);
+
+    // 3) New client (singleSpecialSupported: true, signatureRuleSupported: 2) -> starts rule 2, fires slotR2, settles 200
+    const newRes = await handle({
+      method: 'POST',
+      url: '/api/matches',
+      headers: auth,
+      rawBody: Buffer.from(
+        JSON.stringify({
+          fighterId: fighter.id,
+          mode: 'free',
+          cpuSkillSupported: true,
+          singleSpecialSupported: true,
+          signatureRuleSupported: 2,
+        }),
+      ),
+    });
+    expect(newRes.status).toBe(201);
+    const newBody = JSON.parse(newRes.body.toString('utf8')) as {
+      matchId: string;
+      seed: number;
+      fighters: [Parameters<typeof createMatch>[0]['fighters'][0], Parameters<typeof createMatch>[0]['fighters'][1]];
+      cpuSkill: number;
+      singleSpecial?: boolean;
+      signatureRule?: 1 | 2;
+    };
+    expect(newBody.singleSpecial).toBe(true);
+    expect(newBody.signatureRule).toBe(2);
+
+    let stNew = createMatch({
+      fighters: newBody.fighters,
+      seed: newBody.seed,
+      singleSpecial: true,
+      signatureRule: 2,
+    });
+    const newInputs: Input[] = [];
+    let firedNewSlot: number | null = null;
+    while (stNew.winner === null && stNew.tick < MAX_TICKS) {
+      const inA = stNew.tick === 10 ? (1 << 6) | (1 << 4) : cpuInput(stNew, 0, 9);
+      const inB = cpuInput(stNew, 1, newBody.cpuSkill);
+      newInputs.push(inA);
+      stNew = step(stNew, [inA, inB]);
+      if (stNew.fighters[0].action === 'special' && stNew.fighters[0].specialSlot !== null) {
+        firedNewSlot = stNew.fighters[0].specialSlot;
+      }
+    }
+    expect(firedNewSlot).toBe(slotR2);
+    expect(stNew.winner).not.toBeNull();
+    clock += Math.ceil((stNew.tick / TICKS_PER_SECOND) * 1000) + 1000;
+    const newSettle = await handle({
+      method: 'POST',
+      url: `/api/matches/${newBody.matchId}/result`,
+      headers: auth,
+      rawBody: Buffer.from(JSON.stringify({ inputs: newInputs })),
+    });
+    expect(newSettle.status).toBe(200);
   });
 });

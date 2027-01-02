@@ -4,6 +4,8 @@ import type {
   GrowthCurve,
   GrowthId,
   GrowthSpec,
+  MoveSlot,
+  MoveTier,
   MoveTriple,
 } from './types.ts';
 
@@ -58,6 +60,31 @@ export const CHARACTERS: Readonly<Record<CharacterId, CharacterSpec>> = {
 };
 
 export const CHARACTER_COUNT = Object.keys(CHARACTERS).length;
+
+/**
+ * Per-character move rarity tiers indexed by slot 0..5.
+ * Every character has exactly 1 elite, 2 rare, and 3 common moves.
+ */
+export const MOVE_TIERS: Readonly<
+  Record<CharacterId, readonly [MoveTier, MoveTier, MoveTier, MoveTier, MoveTier, MoveTier]>
+> = {
+  // 0 forge: elite 0 破甲重斬; rare 5 百鍊連斬, 4 天墜斬; common 1,2,3
+  0: ['elite', 'common', 'common', 'common', 'rare', 'rare'],
+  // 1 chime: elite 5 亂舞雙刃; rare 1 疾風突刺, 0 迴旋踢; common 2,3,4
+  1: ['rare', 'rare', 'common', 'common', 'common', 'elite'],
+  // 2 ember: elite 4 護身架勢; rare 1 連珠箭, 3 迴弓掃; common 0,2,5
+  2: ['common', 'rare', 'common', 'rare', 'elite', 'common'],
+  // 3 volt: elite 0 日輪掌; rare 4 曜日護盾, 3 曜光波; common 1,2,5
+  3: ['elite', 'common', 'common', 'rare', 'rare', 'common'],
+  // 4 moss: elite 4 橡杖斬; rare 0 藤鞭, 5 回春; common 1,2,3
+  4: ['rare', 'common', 'common', 'common', 'elite', 'rare'],
+  // 5 tide: elite 5 漩渦摔; rare 2 浪頭撞, 0 錨鍊鉤; common 1,3,4
+  5: ['rare', 'common', 'rare', 'common', 'common', 'elite'],
+};
+
+export function getMoveTier(characterId: CharacterId, slot: MoveSlot): MoveTier {
+  return MOVE_TIERS[characterId][slot];
+}
 
 export const MOVE_COMBINATIONS: readonly MoveTriple[] = [
   [0, 1, 2],

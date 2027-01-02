@@ -1,4 +1,4 @@
-import type { Fighter, OwnedFighter, Stats } from '../gen/types.ts';
+import type { Fighter, OwnedFighter, SignatureRule, Stats } from '../gen/types.ts';
 import type { Input, MatchFighterConfig } from '../sim/index.ts';
 import { STORAGE_WARNING_MSG } from './fighterSource.ts';
 import type { BattleXpResult, FighterSource, ScanResult, StorageLike } from './fighterSource.ts';
@@ -16,6 +16,7 @@ export type ServerMatchStart = {
   fighters: [MatchFighterConfig, MatchFighterConfig];
   cpuSkill?: number;
   singleSpecial?: boolean;
+  signatureRule?: SignatureRule;
 };
 
 export type ServerScanResult = ScanResult & {
@@ -251,6 +252,7 @@ export class ServerFighterSource implements FighterSource {
       mode,
       cpuSkillSupported: true,
       singleSpecialSupported: true,
+      signatureRuleSupported: 2,
     };
     if (challengeCard !== undefined) {
       payload.challengeCard = challengeCard;

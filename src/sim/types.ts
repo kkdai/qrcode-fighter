@@ -1,4 +1,11 @@
-import type { CharacterId, Fighter, MoveSlot, MoveTriple, PaletteId } from '../gen/types.ts';
+import type {
+  CharacterId,
+  Fighter,
+  MoveSlot,
+  MoveTriple,
+  PaletteId,
+  SignatureRule,
+} from '../gen/types.ts';
 import type { SpecialEffect } from './specials.ts';
 
 export const TICKS_PER_SECOND = 60;
@@ -187,4 +194,6 @@ export type MatchConfig = {
   fighters: [MatchFighterConfig, MatchFighterConfig];
   seed?: number;
   singleSpecial?: boolean;
+  /** Signature selection rule (1 = legacy default for replay parity, 2 = rarity-weighted). */
+  signatureRule?: SignatureRule;
 };

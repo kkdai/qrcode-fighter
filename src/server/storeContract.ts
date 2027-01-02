@@ -199,7 +199,7 @@ export function defineStoreContractTests(
       });
 
       const matchId = `m_${Math.random().toString(16).slice(2, 10)}`;
-      await store.createMatchRecord({
+      const recDefault = await store.createMatchRecord({
         matchId,
         playerId: firstPid,
         fighterId: fid,
@@ -208,6 +208,22 @@ export function defineStoreContractTests(
         cpuFighter: fighter,
         nowMs: now,
       });
+      expect(recDefault.signatureRule).toBeUndefined();
+
+      const recRule2Id = `m_r2_${Math.random().toString(16).slice(2, 8)}`;
+      const recRule2 = await store.createMatchRecord({
+        matchId: recRule2Id,
+        playerId: firstPid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 8,
+        cpuFighter: fighter,
+        singleSpecial: true,
+        signatureRule: 2,
+        nowMs: now,
+      });
+      expect(recRule2.signatureRule).toBe(2);
+      expect((await store.getMatchRecord(firstPid, recRule2Id))?.signatureRule).toBe(2);
 
       const s1 = await store.settleMatchRecord({
         playerId: firstPid,

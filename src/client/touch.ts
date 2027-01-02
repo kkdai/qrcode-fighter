@@ -1,3 +1,4 @@
+import { getMoveTier } from '../gen/registry.ts';
 import {
   ACTIONS,
   INPUT_ATTACK,
@@ -260,6 +261,7 @@ export class TouchInput {
 
       btn.classList.toggle('on-cd', onCd);
       btn.classList.toggle('sp-ready', !onCd);
+      btn.classList.toggle('sp-elite', getMoveTier(fighter.characterId, item.slot) === 'elite');
 
       if (prevCd > 0 && !onCd) {
         btn.classList.remove('sp-ready-flash');

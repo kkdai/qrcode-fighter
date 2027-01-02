@@ -323,6 +323,8 @@ export function createRequestHandler(
         }
         const useCpuSkill = rawCpuSkillSupported === true;
         const singleSpecial = rawSingleSpecialSupported === true;
+        const signatureRule: 2 | undefined =
+          singleSpecial && body?.signatureRuleSupported === 2 ? 2 : undefined;
 
         const matchId = `m_${randomBytes(12).toString('hex')}`;
         const seed = (randomBytes(4).readUInt32BE(0) >>> 0) || 1;
@@ -353,6 +355,7 @@ export function createRequestHandler(
           useCpuSkill,
           ranked: useCpuSkill && !isChallenge,
           singleSpecial,
+          signatureRule,
           nowMs: now(),
         });
 
@@ -362,6 +365,7 @@ export function createRequestHandler(
           fighters: rec.fighters,
           ...(rec.cpuSkill !== undefined ? { cpuSkill: rec.cpuSkill } : {}),
           ...(rec.singleSpecial ? { singleSpecial: true } : {}),
+          ...(rec.signatureRule === 2 ? { signatureRule: 2 } : {}),
         });
       }
 
@@ -396,12 +400,13 @@ export function createRequestHandler(
           throw new HttpError(410, 'match_expired');
         }
 
-        // Authoritative server replay using identical sim + CPU AI (legacy records default to MAX_CPU_SKILL=10, singleSpecial=false)
+        // Authoritative server replay using identical sim + CPU AI (legacy records default to MAX_CPU_SKILL=10, singleSpecial=false, signatureRule=1)
         const matchCpuSkill = rec.cpuSkill ?? MAX_CPU_SKILL;
         let state = createMatch({
           fighters: rec.fighters,
           seed: rec.seed,
           singleSpecial: rec.singleSpecial ?? false,
+          signatureRule: rec.signatureRule ?? 1,
         });
         for (let i = 0; i < inputs.length && state.winner === null; i += 1) {
           const inB = cpuInput(state, 1, matchCpuSkill);

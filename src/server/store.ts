@@ -1,4 +1,4 @@
-import type { Fighter, OwnedFighter, Stats } from '../gen/types.ts';
+import type { Fighter, OwnedFighter, SignatureRule, Stats } from '../gen/types.ts';
 import type { MatchFighterConfig } from '../sim/index.ts';
 
 export type LedgerType = 'signup' | 'daily' | 'consume' | 'purchase' | 'refund';
@@ -53,6 +53,7 @@ export type MatchRecord = {
   cpuSkill?: number;
   ranked?: boolean;
   singleSpecial?: boolean;
+  signatureRule?: SignatureRule;
 };
 
 export type StoreErrorCode =
@@ -148,6 +149,7 @@ export interface Store {
     useCpuSkill?: boolean;
     ranked?: boolean;
     singleSpecial?: boolean;
+    signatureRule?: SignatureRule;
     nowMs: number;
   }): Promise<MatchRecord>;
 

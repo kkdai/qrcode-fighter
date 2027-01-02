@@ -172,18 +172,62 @@
         align-items: center;
         gap: 8px;
       }
-      .card-sig-badge {
+      .sig-move-title {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 5px;
+      }
+      .card-sig-badge {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
         font-size: 11px;
         color: var(--gold-bright);
         max-width: 100%;
       }
-      .card-sig-badge span:last-child {
-        overflow: hidden;
-        text-overflow: ellipsis;
+      .card-sig-name {
         white-space: nowrap;
+      }
+      .tier-badge {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        padding: 1px 6px;
+        font-size: 10px;
+        font-weight: 800;
+        line-height: 1.3;
+        letter-spacing: 0.3px;
+        clip-path: polygon(4px 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%, 0 4px);
+      }
+      .tier-badge.tier-elite {
+        background: linear-gradient(135deg, #fef08a 0%, #eab308 55%, #b45309 100%);
+        color: #090d16;
+        box-shadow: 0 0 8px rgba(250, 204, 21, 0.55);
+      }
+      .tier-badge.tier-rare {
+        background: linear-gradient(135deg, #93c5fd 0%, #6366f1 100%);
+        color: #f8fafc;
+        box-shadow: 0 0 6px rgba(99, 102, 241, 0.4);
+      }
+      @keyframes eliteNoticeGlow {
+        0% { box-shadow: 0 0 0 rgba(250, 204, 21, 0); border-color: #f5cc5a; }
+        35% { box-shadow: 0 0 22px rgba(250, 204, 21, 0.85), inset 0 0 14px rgba(254, 240, 138, 0.32); border-color: #fef08a; }
+        100% { box-shadow: 0 0 10px rgba(250, 204, 21, 0.35); border-color: #f5cc5a; }
+      }
+      .status-msg.elite-reveal {
+        background: linear-gradient(90deg, rgba(161, 98, 7, 0.28) 0%, rgba(234, 179, 8, 0.2) 50%, rgba(161, 98, 7, 0.28) 100%);
+        border-color: #f5cc5a;
+        color: #fef08a;
+        font-weight: 700;
+        animation: eliteNoticeGlow 1.1s ease-out 1;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .status-msg.elite-reveal {
+          animation: none;
+        }
       }
       .xp-bar {
         width: 100%;
@@ -778,6 +822,10 @@
         height: 64px;
         background: linear-gradient(145deg, #fef08a 0%, #d4a334 48%, #7c5611 100%);
         box-shadow: 0 0 14px rgba(245, 204, 90, 0.45), 0 4px 14px rgba(0, 0, 0, 0.65);
+      }
+      .skill-btn.btn-special-sq.sp-elite:not(.on-cd) {
+        background: linear-gradient(145deg, #fef9c3 0%, #facc15 45%, #b45309 100%);
+        box-shadow: 0 0 20px rgba(253, 224, 71, 0.85), 0 0 6px rgba(254, 240, 138, 0.9), 0 4px 14px rgba(0, 0, 0, 0.65);
       }
       .skill-btn.btn-special-sq .skill-btn-inner {
         box-shadow: inset 0 0 14px rgba(245, 204, 90, 0.45);

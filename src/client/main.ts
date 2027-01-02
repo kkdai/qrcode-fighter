@@ -1,7 +1,14 @@
 import { SAMPLE_QR_HASH, signatureSlot } from '../gen/generate.ts';
 import { statsAtLevel, xpToNext } from '../gen/growth.ts';
-import { CHARACTERS, GROWTHS, MAX_LEVEL } from '../gen/registry.ts';
-import type { CharacterId, Fighter, MoveSlot, OwnedFighter } from '../gen/types.ts';
+import { CHARACTERS, GROWTHS, MAX_LEVEL, getMoveTier } from '../gen/registry.ts';
+import type {
+  CharacterId,
+  Fighter,
+  MoveSlot,
+  MoveTier,
+  OwnedFighter,
+  SignatureRule,
+} from '../gen/types.ts';
 import {
   MAX_CPU_SKILL,
   MAX_PLAYER_CPU_SKILL,
@@ -98,20 +105,44 @@ function createSkillIconBadge(
   return wrap;
 }
 
+function createRarityBadge(tier: MoveTier): HTMLSpanElement | null {
+  if (tier === 'common') return null;
+  const badge = document.createElement('span');
+  badge.className = `tier-badge tier-${tier}`;
+  badge.textContent = tier === 'elite' ? '精英' : '稀有';
+  return badge;
+}
+
+function formatTierDropdownSuffix(tier: MoveTier): string {
+  if (tier === 'elite') return ' ★精英';
+  if (tier === 'rare') return ' ◆稀有';
+  return '';
+}
+
 function renderSignatureMoveRow(
   container: HTMLElement,
-  fighter: Pick<Fighter, 'characterId' | 'moves' | 'base'>,
+  fighter: Fighter,
   showCommand = true,
 ): void {
   const slot = signatureSlot(fighter);
   const sp = getSpecial(fighter.characterId, slot);
+  const tier = getMoveTier(fighter.characterId, slot);
   container.innerHTML = '';
   const row = document.createElement('div');
   row.className = 'sig-move-row';
   const icon = createSkillIconBadge(fighter.characterId, slot, 32);
   const text = document.createElement('div');
+  text.style.minWidth = '0';
   const title = document.createElement('div');
-  title.innerHTML = `<strong>絕招：${sp.name}</strong>（${KIND_LABELS[sp.kind]}，冷卻 ${sp.cooldownSec}s）`;
+  title.className = 'sig-move-title';
+  const nameStrong = document.createElement('strong');
+  nameStrong.textContent = `絕招：${sp.name}`;
+  title.appendChild(nameStrong);
+  const badge = createRarityBadge(tier);
+  if (badge) title.appendChild(badge);
+  const metaSpan = document.createElement('span');
+  metaSpan.textContent = `（${KIND_LABELS[sp.kind]}，冷卻 ${sp.cooldownSec}s）`;
+  title.appendChild(metaSpan);
   text.appendChild(title);
   if (showCommand) {
     const cmd = document.createElement('div');
@@ -495,18 +526,25 @@ async function main(): Promise<void> {
   let lastFailedAction: (() => Promise<void>) | null = null;
   let homeNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function showHomeNotice(msg: string): void {
+  function showHomeNotice(msg: string, eliteReveal = false): void {
     homeNotice.textContent = msg;
     homeNotice.style.display = 'block';
+    homeNotice.classList.remove('elite-reveal');
+    if (eliteReveal) {
+      void homeNotice.offsetWidth;
+      homeNotice.classList.add('elite-reveal');
+    }
     if (homeNoticeTimer !== null) clearTimeout(homeNoticeTimer);
     homeNoticeTimer = setTimeout(() => {
       homeNotice.style.display = 'none';
+      homeNotice.classList.remove('elite-reveal');
       homeNoticeTimer = null;
     }, 6000);
   }
 
   function clearHomeNotice(): void {
     homeNotice.style.display = 'none';
+    homeNotice.classList.remove('elite-reveal');
     if (homeNoticeTimer !== null) {
       clearTimeout(homeNoticeTimer);
       homeNoticeTimer = null;
@@ -609,8 +647,10 @@ async function main(): Promise<void> {
   function formatFighterOptionLabel(f: OwnedFighter): string {
     const fch = CHARACTERS[f.characterId];
     const shortName = fch.name.replace(/（[^）]*）/, '').trim();
-    const sigSp = getSpecial(f.characterId, signatureSlot(f));
-    return `${shortName} Lv.${f.level}・${sigSp.name} (色#${f.paletteId})`;
+    const sigSlot = signatureSlot(f);
+    const sigSp = getSpecial(f.characterId, sigSlot);
+    const tierSuffix = formatTierDropdownSuffix(getMoveTier(f.characterId, sigSlot));
+    return `${shortName} Lv.${f.level}・${sigSp.name}${tierSuffix} (色#${f.paletteId})`;
   }
 
   function renderChallengePreview(raw: string, verified: VerifiedChallengeCard): void {
@@ -734,12 +774,16 @@ async function main(): Promise<void> {
 
       const sig = signatureSlot(f);
       const sigSp = getSpecial(f.characterId, sig);
+      const sigTier = getMoveTier(f.characterId, sig);
       const sigBadge = document.createElement('div');
       sigBadge.className = 'card-sig-badge';
       sigBadge.append(createSkillIconBadge(f.characterId, sig, 20));
       const sigText = document.createElement('span');
-      sigText.textContent = `絕招：${sigSp.name}（${KIND_LABELS[sigSp.kind]}）`;
+      sigText.className = 'card-sig-name';
+      sigText.textContent = `${sigSp.name}（${KIND_LABELS[sigSp.kind]}）`;
       sigBadge.append(sigText);
+      const tierEl = createRarityBadge(sigTier);
+      if (tierEl) sigBadge.append(tierEl);
 
       const bar = document.createElement('div');
       bar.className = 'xp-bar';
@@ -818,12 +862,17 @@ async function main(): Promise<void> {
       clearNetworkError();
       await refreshCollection();
       const ch = CHARACTERS[fighter.characterId];
-      const sigSp = getSpecial(fighter.characterId, signatureSlot(fighter));
-      const msg = isNew
-        ? `獲得新格鬥家：${ch.name}（色#${fighter.paletteId}）！抽到絕招【${sigSp.name}（${KIND_LABELS[sigSp.kind]}）】！`
-        : `此 QRCode 已記錄：${ch.name} Lv.${fighter.level} ｜ 絕招【${sigSp.name}（${KIND_LABELS[sigSp.kind]}）】（未重複扣次）。`;
+      const sigSlot = signatureSlot(fighter);
+      const sigSp = getSpecial(fighter.characterId, sigSlot);
+      const sigTier = getMoveTier(fighter.characterId, sigSlot);
+      const isEliteNew = isNew && sigTier === 'elite';
+      const msg = isEliteNew
+        ? `✨ 精英絕招！獲得新格鬥家：${ch.name}（色#${fighter.paletteId}）！抽到【${sigSp.name}（${KIND_LABELS[sigSp.kind]}）】！`
+        : isNew
+          ? `獲得新格鬥家：${ch.name}（色#${fighter.paletteId}）！抽到絕招【${sigSp.name}（${KIND_LABELS[sigSp.kind]}）】！`
+          : `此 QRCode 已記錄：${ch.name} Lv.${fighter.level} ｜ 絕招【${sigSp.name}（${KIND_LABELS[sigSp.kind]}）】（未重複扣次）。`;
       setScanStatus(msg, 'ok');
-      showHomeNotice(msg);
+      showHomeNotice(msg, isEliteNew);
       switchView('home');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -924,6 +973,7 @@ async function main(): Promise<void> {
     let p2Config = { fighter: p1, level: rule === 'fair' ? 15 : p1.level };
     let seed = matchSeed;
     let useSingleSpecial = true;
+    let useSignatureRule: SignatureRule = 2;
 
     if (mode === 'pvp') {
       const p2 = collection.find((f) => f.id === pickP2.value) ?? p1;
@@ -939,6 +989,7 @@ async function main(): Promise<void> {
             ? clampPlayerCpuSkill(started.cpuSkill)
             : MAX_CPU_SKILL;
         useSingleSpecial = started.singleSpecial === true;
+        useSignatureRule = started.signatureRule === 2 ? 2 : 1;
         seed = started.seed;
         p1Config = { fighter: started.fighters[0].fighter as OwnedFighter, level: started.fighters[0].level };
         p2Config = { fighter: started.fighters[1].fighter as OwnedFighter, level: started.fighters[1].level };
@@ -982,6 +1033,7 @@ async function main(): Promise<void> {
       fighters: [p1Config, p2Config],
       seed,
       singleSpecial: useSingleSpecial,
+      signatureRule: useSignatureRule,
     });
     matchSeed += 1;
     touch.updateSpecialLabels(matchState.fighters[0], matchState.singleSpecial);

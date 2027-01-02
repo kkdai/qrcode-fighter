@@ -9,8 +9,10 @@ import {
   GROWTH_CURVES,
   GROWTHS,
   MOVE_COMBINATIONS,
+  MOVE_TIERS,
   PALETTE_COUNT,
   generateFighter,
+  getMoveTier,
   qrHash,
   signatureSlot,
   statsAtLevel,
@@ -322,7 +324,7 @@ describe('large-scale statistical distribution & budget invariant', () => {
     }
   });
 
-  it('distributes signatureSlot evenly (12%–21% per move for every character across >=6000 hashes) and is deterministic', () => {
+  it('distributes signatureSlot rule 1 evenly (12%–21% per move for every character across >=6000 hashes) and is deterministic', () => {
     const N = 7200;
     const secret = 'sig-slot-dist-secret';
     const perCharSlot: number[][] = Array.from({ length: CHARACTER_COUNT }, () =>
@@ -332,9 +334,9 @@ describe('large-scale statistical distribution & budget invariant', () => {
 
     for (let i = 0; i < N; i += 1) {
       const f = generateFighter(qrHash(`sig-qr-${i}`), secret);
-      const slot = signatureSlot(f);
+      const slot = signatureSlot(f, 1);
       // Deterministic & matches exact formula
-      expect(slot).toBe(signatureSlot(f));
+      expect(slot).toBe(signatureSlot(f, 1));
       expect(slot).toBe(f.moves[(f.base.hp + f.base.atk + f.base.def) % 3]);
       expect(f.moves).toContain(slot);
       perCharSlot[f.characterId]![slot]! += 1;
@@ -348,6 +350,79 @@ describe('large-scale statistical distribution & budget invariant', () => {
         const share = perCharSlot[c]![s]! / total;
         expect(share, `char ${c} slot ${s} share=${(share * 100).toFixed(1)}%`).toBeGreaterThanOrEqual(0.12);
         expect(share, `char ${c} slot ${s} share=${(share * 100).toFixed(1)}%`).toBeLessThanOrEqual(0.21);
+      }
+    }
+  });
+
+  it('defines MOVE_TIERS with exactly 1 elite, 2 rare, 3 common per character', () => {
+    for (let c = 0; c < CHARACTER_COUNT; c += 1) {
+      const tiers = MOVE_TIERS[c as 0 | 1 | 2 | 3 | 4 | 5];
+      expect(tiers).toHaveLength(6);
+      const counts = { elite: 0, rare: 0, common: 0 };
+      for (let s = 0; s < 6; s += 1) {
+        const t = getMoveTier(c as 0 | 1 | 2 | 3 | 4 | 5, s as 0 | 1 | 2 | 3 | 4 | 5);
+        expect(t).toBe(tiers[s]);
+        counts[t] += 1;
+      }
+      expect(counts).toEqual({ elite: 1, rare: 2, common: 3 });
+    }
+  });
+
+  it('locks golden signatureSlot rule 2 outputs and distributes ~3% elite / ~22% rare / ~75% common across 36000 hashes', () => {
+    // Golden regression values for rule 2
+    const goldenCases: Array<{ input: string; expectedSlot: number }> = [
+      { input: 'golden-0', expectedSlot: 3 },
+      { input: 'golden-1', expectedSlot: 5 },
+      { input: 'golden-2', expectedSlot: 1 },
+      { input: 'golden-3', expectedSlot: 2 },
+      { input: 'golden-4', expectedSlot: 1 },
+      { input: 'golden-5', expectedSlot: 2 },
+    ];
+    for (const gc of goldenCases) {
+      const f = generateFighter(qrHash(gc.input), 'rarity-golden-secret');
+      expect(signatureSlot(f)).toBe(gc.expectedSlot);
+      expect(signatureSlot(f, 2)).toBe(gc.expectedSlot);
+    }
+
+    const N = 36000;
+    const secret = 'sig-rule2-dist-secret';
+    const perCharSlot: number[][] = Array.from({ length: CHARACTER_COUNT }, () =>
+      new Array<number>(6).fill(0),
+    );
+    const perCharTier = Array.from({ length: CHARACTER_COUNT }, () => ({
+      elite: 0,
+      rare: 0,
+      common: 0,
+      total: 0,
+    }));
+
+    for (let i = 0; i < N; i += 1) {
+      const f = generateFighter(qrHash(`r2-qr-${i}`), secret);
+      const slot = signatureSlot(f, 2);
+      expect(f.moves).toContain(slot);
+      perCharSlot[f.characterId]![slot]! += 1;
+      const tier = getMoveTier(f.characterId, slot);
+      perCharTier[f.characterId]![tier] += 1;
+      perCharTier[f.characterId]!.total += 1;
+    }
+
+    for (let c = 0; c < CHARACTER_COUNT; c += 1) {
+      const t = perCharTier[c]!;
+      expect(t.total).toBeGreaterThan(5000);
+      const elitePct = t.elite / t.total;
+      const rarePct = t.rare / t.total;
+      const commonPct = t.common / t.total;
+
+      expect(elitePct, `char ${c} elite=${(elitePct * 100).toFixed(2)}%`).toBeGreaterThanOrEqual(0.02);
+      expect(elitePct, `char ${c} elite=${(elitePct * 100).toFixed(2)}%`).toBeLessThanOrEqual(0.04);
+      expect(rarePct, `char ${c} rare=${(rarePct * 100).toFixed(2)}%`).toBeGreaterThanOrEqual(0.18);
+      expect(rarePct, `char ${c} rare=${(rarePct * 100).toFixed(2)}%`).toBeLessThanOrEqual(0.26);
+      expect(commonPct, `char ${c} common=${(commonPct * 100).toFixed(2)}%`).toBeGreaterThanOrEqual(0.71);
+      expect(commonPct, `char ${c} common=${(commonPct * 100).toFixed(2)}%`).toBeLessThanOrEqual(0.79);
+
+      // Every single move slot 0..5 must be obtainable
+      for (let s = 0; s < 6; s += 1) {
+        expect(perCharSlot[c]![s], `char ${c} slot ${s}`).toBeGreaterThan(0);
       }
     }
   });
