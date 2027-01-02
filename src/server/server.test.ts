@@ -1045,4 +1045,141 @@ describe('Real HTTP/TCP socket crash hardening', () => {
     });
     expect(newSettle.status).toBe(200);
   });
+
+  it('negotiates signatureRule 3, 2, and omitted (1) with buffed moves and settles 200 without 500 on invalid values', async () => {
+    const store = new MemoryStore();
+    let clock = Date.UTC(2026, 10, 1, 10, 0, 0);
+    const secret = 'balance2-server-secret';
+    const handle = createRequestHandler({
+      store,
+      genSecret: secret,
+      now: () => clock,
+    });
+
+    const pRes = await handle({
+      method: 'POST',
+      url: '/api/players',
+      headers: {},
+      rawBody: Buffer.alloc(0),
+    });
+    const { token } = JSON.parse(pRes.body.toString('utf8')) as { token: string };
+    const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+
+    // Find a QR whose fighter gets one of the 4 buffed moves (2/5, 3/5, 4/2, 4/4) under rule 2/3
+    const isBuffed = (cid: number, slot: number): boolean =>
+      (cid === 2 && slot === 5) ||
+      (cid === 3 && slot === 5) ||
+      (cid === 4 && (slot === 2 || slot === 4));
+    let buffedHash = '';
+    for (let i = 0; i < 600; i += 1) {
+      const h = qrHash(`bal2-qr-${i}`);
+      const g = generateFighter(h, secret);
+      if (isBuffed(g.characterId, signatureSlot(g, 3))) {
+        buffedHash = h;
+        break;
+      }
+    }
+    expect(buffedHash.length).toBe(64);
+
+    const scanRes = await handle({
+      method: 'POST',
+      url: '/api/scans',
+      headers: auth,
+      rawBody: Buffer.from(JSON.stringify({ qrHash: buffedHash })),
+    });
+    expect(scanRes.status).toBe(200);
+    const { fighter } = JSON.parse(scanRes.body.toString('utf8')) as {
+      fighter: { id: string } & Parameters<typeof signatureSlot>[0];
+    };
+
+    // Invalid values -> 201, omit signatureRule (no 500)
+    for (const bad of ['3', 4, 0, null, { rule: 3 }]) {
+      const r = await handle({
+        method: 'POST',
+        url: '/api/matches',
+        headers: auth,
+        rawBody: Buffer.from(
+          JSON.stringify({
+            fighterId: fighter.id,
+            mode: 'free',
+            cpuSkillSupported: true,
+            singleSpecialSupported: true,
+            signatureRuleSupported: bad,
+          }),
+        ),
+      });
+      expect(r.status).toBe(201);
+      expect('signatureRule' in (JSON.parse(r.body.toString('utf8')) as Record<string, unknown>)).toBe(false);
+    }
+
+    // Exercise rule 3, rule 2, and omitted (rule 1) end-to-end
+    const cases: Array<{ sent?: unknown; expectedRule: 1 | 2 | 3; expectedProp: 2 | 3 | undefined }> = [
+      { sent: 3, expectedRule: 3, expectedProp: 3 },
+      { sent: 2, expectedRule: 2, expectedProp: 2 },
+      { sent: undefined, expectedRule: 1, expectedProp: undefined },
+    ];
+
+    for (const tc of cases) {
+      const payload: Record<string, unknown> = {
+        fighterId: fighter.id,
+        mode: 'free',
+        cpuSkillSupported: true,
+        singleSpecialSupported: true,
+      };
+      if (tc.sent !== undefined) payload.signatureRuleSupported = tc.sent;
+
+      const mRes = await handle({
+        method: 'POST',
+        url: '/api/matches',
+        headers: auth,
+        rawBody: Buffer.from(JSON.stringify(payload)),
+      });
+      expect(mRes.status).toBe(201);
+      const mBody = JSON.parse(mRes.body.toString('utf8')) as {
+        matchId: string;
+        seed: number;
+        fighters: [Parameters<typeof createMatch>[0]['fighters'][0], Parameters<typeof createMatch>[0]['fighters'][1]];
+        cpuSkill: number;
+        singleSpecial?: boolean;
+        signatureRule?: 1 | 2 | 3;
+      };
+      expect(mBody.singleSpecial).toBe(true);
+      expect(mBody.signatureRule).toBe(tc.expectedProp);
+
+      let st = createMatch({
+        fighters: mBody.fighters,
+        seed: mBody.seed,
+        singleSpecial: true,
+        signatureRule: tc.expectedRule,
+      });
+      if (tc.expectedRule === 3) {
+        expect(st.fighters[0].specialRev).toBe(2);
+      } else {
+        expect('specialRev' in st.fighters[0]).toBe(false);
+      }
+
+      const inputs: Input[] = [];
+      let firedSlot: number | null = null;
+      while (st.winner === null && st.tick < MAX_TICKS) {
+        const inA = st.tick === 10 ? (1 << 6) | (1 << 4) : cpuInput(st, 0, 9);
+        const inB = cpuInput(st, 1, mBody.cpuSkill);
+        inputs.push(inA);
+        st = step(st, [inA, inB]);
+        if (st.fighters[0].action === 'special' && st.fighters[0].specialSlot !== null) {
+          firedSlot = st.fighters[0].specialSlot;
+        }
+      }
+      expect(firedSlot).toBe(signatureSlot(fighter, tc.expectedRule));
+      expect(st.winner).not.toBeNull();
+      clock += Math.ceil((st.tick / TICKS_PER_SECOND) * 1000) + 1000;
+
+      const settleRes = await handle({
+        method: 'POST',
+        url: `/api/matches/${mBody.matchId}/result`,
+        headers: auth,
+        rawBody: Buffer.from(JSON.stringify({ inputs })),
+      });
+      expect(settleRes.status).toBe(200);
+    }
+  });
 });

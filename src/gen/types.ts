@@ -5,7 +5,7 @@ export type PaletteId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
 export type MoveSlot = 0 | 1 | 2 | 3 | 4 | 5;
 export type MoveTriple = [MoveSlot, MoveSlot, MoveSlot];
 export type MoveTier = 'elite' | 'rare' | 'common';
-export type SignatureRule = 1 | 2;
+export type SignatureRule = 1 | 2 | 3;
 export type GrowthId = 0 | 1 | 2 | 3 | 4 | 5;
 export type GrowthCurve = 'linear' | 'early' | 'late';
 

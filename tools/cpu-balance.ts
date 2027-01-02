@@ -1,6 +1,6 @@
-import { generateFighter, qrHash } from '../src/gen/generate.ts';
-import { CHARACTERS } from '../src/gen/registry.ts';
-import type { CharacterId, Fighter, MoveSlot, MoveTriple } from '../src/gen/types.ts';
+import { generateFighter, qrHash, signatureSlot } from '../src/gen/generate.ts';
+import { CHARACTERS, MOVE_COMBINATIONS } from '../src/gen/registry.ts';
+import type { CharacterId, Fighter, MoveSlot, PaletteId } from '../src/gen/types.ts';
 import {
   ACTIONS,
   INPUT_ATTACK,
@@ -188,7 +188,7 @@ export function benchmarkSkill(
       ],
       seed: 1000 + m * 31 + skill * 7,
       singleSpecial: true,
-      signatureRule: 2,
+      signatureRule: 3,
     });
 
     let prevCpuSeq = state.fighters[1].attackSeq;
@@ -239,20 +239,25 @@ export function benchmarkSkill(
 }
 
 function makeFixedSlotFighter(characterId: CharacterId, slot: MoveSlot): Fighter {
-  const pool: MoveSlot[] = [0, 1, 2, 3, 4, 5];
-  const others = pool.filter((s) => s !== slot).slice(0, 2);
-  const moves = [slot, others[0]!, others[1]!].sort((a, b) => a - b) as MoveTriple;
-  const targetIdx = moves.indexOf(slot);
-  // Choose base.hp so (hp + atk + def) % 3 === targetIdx while keeping neutral 1000/100/100 stats
-  const hp = 1000 + targetIdx; // 1000+100+100=1200 (%3===0), +targetIdx -> %3===targetIdx
-  return {
-    ruleVersion: 'v1',
-    characterId,
-    paletteId: 0,
-    moves,
-    base: { hp, atk: 100, def: 100 },
-    growthId: 0,
-  };
+  const triples = MOVE_COMBINATIONS.filter((m) => m.includes(slot));
+  for (let hpDelta = 0; hpDelta <= 20; hpDelta += 1) {
+    for (const moves of triples) {
+      for (let pal = 0; pal < 12; pal += 1) {
+        const candidate: Fighter = {
+          ruleVersion: 'v1',
+          characterId,
+          paletteId: pal as PaletteId,
+          moves: [moves[0], moves[1], moves[2]],
+          base: { hp: 1000 + hpDelta, atk: 100, def: 100 },
+          growthId: 0,
+        };
+        if (signatureSlot(candidate, 3) === slot) {
+          return candidate;
+        }
+      }
+    }
+  }
+  throw new Error(`Could not construct fixed-slot fighter for char=${characterId} slot=${slot}`);
 }
 
 function runCpuMirror(fA: Fighter, fB: Fighter, seed: number): 0 | 1 | 'draw' {
@@ -263,7 +268,7 @@ function runCpuMirror(fA: Fighter, fB: Fighter, seed: number): 0 | 1 | 'draw' {
     ],
     seed,
     singleSpecial: true,
-    signatureRule: 1,
+    signatureRule: 3,
   });
   while (state.winner === null && state.tick < MAX_TICKS) {
     const inA = cpuInput(state, 0, 9);

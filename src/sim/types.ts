@@ -168,6 +168,8 @@ export type FighterState = {
   shieldReduce: number;
   /** Set only when MatchConfig.singleSpecial is true (omitted in legacy mode for hash parity). */
   signatureIdx?: 0 | 1 | 2;
+  /** Set only when signatureRule === 3 (omitted for rules 1/2 & legacy mode for hash parity). */
+  specialRev?: 2;
 };
 
 export type MatchWinner = Side | 'draw' | null;

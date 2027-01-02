@@ -126,12 +126,13 @@ export function getUsableSpecials(
 ): readonly UsableSpecial[] {
   const indices: readonly (0 | 1 | 2)[] =
     singleSpecial && f.signatureIdx !== undefined ? [f.signatureIdx] : [0, 1, 2];
+  const rev = f.specialRev ?? 1;
   return indices.map((equippedIdx) => {
     const slot = f.moves[equippedIdx]!;
     return {
       equippedIdx,
       slot,
-      spec: getSpecial(f.characterId, slot),
+      spec: getSpecial(f.characterId, slot, rev),
       cooldown: f.cooldowns[equippedIdx]!,
       healUses: f.healUses[equippedIdx]!,
     };
@@ -189,6 +190,7 @@ function createFighterState(
     shieldTicks: 0,
     shieldReduce: 0,
     ...(sigIdx !== undefined ? { signatureIdx: sigIdx } : {}),
+    ...(singleSpecial && signatureRule === 3 ? { specialRev: 2 as const } : {}),
   };
 }
 
@@ -246,7 +248,7 @@ function enterAction(f: FighterState, action: ActionId, specialSlot: MoveSlot | 
 
 function getActiveSpecialSpec(f: FighterState): SpecialSpec | null {
   if (f.action !== 'special' || f.specialSlot === null) return null;
-  return getSpecial(f.characterId, f.specialSlot);
+  return getSpecial(f.characterId, f.specialSlot, f.specialRev ?? 1);
 }
 
 function isFighterInvincible(f: FighterState): boolean {
@@ -291,7 +293,7 @@ function tryStartSpecial(f: FighterState, input: Input, singleSpecial: boolean):
   if (f.cooldowns[idx] > 0) return false;
 
   const slot = f.moves[idx];
-  const spec = getSpecial(f.characterId, slot);
+  const spec = getSpecial(f.characterId, slot, f.specialRev ?? 1);
   if (spec.kind === 'heal' && spec.uses !== undefined && f.healUses[idx] >= spec.uses) {
     return false;
   }

@@ -893,7 +893,7 @@ function computeAttackLean(f: FighterState): { dx: number; angleRad: number } {
   let startupEnd = -1;
   let activeEnd = -1;
   if (f.action === 'special' && f.specialSlot !== null) {
-    const sp = getSpecial(f.characterId, f.specialSlot);
+    const sp = getSpecial(f.characterId, f.specialSlot, f.specialRev ?? 1);
     if (sp.kind !== 'heal' && sp.kind !== 'shield') {
       startupEnd = sp.startup;
       activeEnd = sp.startup + sp.active;

@@ -225,6 +225,21 @@ export function defineStoreContractTests(
       expect(recRule2.signatureRule).toBe(2);
       expect((await store.getMatchRecord(firstPid, recRule2Id))?.signatureRule).toBe(2);
 
+      const recRule3Id = `m_r3_${Math.random().toString(16).slice(2, 8)}`;
+      const recRule3 = await store.createMatchRecord({
+        matchId: recRule3Id,
+        playerId: firstPid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 9,
+        cpuFighter: fighter,
+        singleSpecial: true,
+        signatureRule: 3,
+        nowMs: now,
+      });
+      expect(recRule3.signatureRule).toBe(3);
+      expect((await store.getMatchRecord(firstPid, recRule3Id))?.signatureRule).toBe(3);
+
       const s1 = await store.settleMatchRecord({
         playerId: firstPid,
         matchId,

@@ -249,11 +249,11 @@ export function deriveImpactEvents(prev: MatchState, next: MatchState): ImpactEv
     // Detect whether attacker actually connected a melee/lunge/area/grab hit on this tick
     const pASpecial =
       pA.action === 'special' && pA.specialSlot !== null
-        ? getSpecial(pA.characterId, pA.specialSlot)
+        ? getSpecial(pA.characterId, pA.specialSlot, pA.specialRev ?? 1)
         : null;
     const nASpecial =
       nA.action === 'special' && nA.specialSlot !== null
-        ? getSpecial(nA.characterId, nA.specialSlot)
+        ? getSpecial(nA.characterId, nA.specialSlot, nA.specialRev ?? 1)
         : null;
     const activeSp = nASpecial ?? pASpecial;
     const isNonMeleeSpecial = activeSp?.kind === 'projectile' || activeSp?.kind === 'trap';
@@ -325,7 +325,8 @@ export function deriveImpactEvents(prev: MatchState, next: MatchState): ImpactEv
       source = 'projectile';
       dir = hitProj.facing;
       power = hitProj.power;
-      const sp = getSpecial(hitProj.characterId, hitProj.slot);
+      const projRev = prev.fighters[hitProj.owner].specialRev ?? 1;
+      const sp = getSpecial(hitProj.characterId, hitProj.slot, projRev);
       zone = classifySpecialZone(hitProj.characterId, hitProj.slot);
       multiHit = (sp.count ?? 1) > 1;
     } else if (sameTickProjSpecial) {

@@ -29,7 +29,7 @@
 - **青禾**：精英 `4 橡杖斬`｜稀有 `0 藤鞭、5 回春`｜普通 `1, 2, 3`
 - **深藍**：精英 `5 漩渦摔`｜稀有 `0 錨鍊鉤、2 浪頭撞`｜普通 `1, 3, 4`
 
-欄位：kind｜起手/有效/收招｜power｜效果｜參數｜冷卻秒
+欄位：kind｜起手/有效/收招｜power｜效果｜參數｜冷卻秒（招式平衡第 2 版強化了 `2/5 箭雨`、`3/5 天雷落`、`4/2 破土根`、`4/4 橡杖斬`；舊數值以 rev 1 覆寫表保留供規則 1、2 舊場次重播）
 
 ### forge 鐵衛（重甲騎士）
 0 破甲重斬｜melee｜12/4/18｜110｜down｜range 8000｜4
@@ -51,20 +51,20 @@
 2 鐵蒺藜｜trap｜16/1/18｜60｜stun 40｜offset 9000,arm 20,life 300,rx 3000,rz 2000｜7
 3 迴弓掃｜area｜10/6/18｜50｜push 12000｜offset 6000,rx 6000,rz 3500｜5
 4 護身架勢｜shield｜8/1/8｜0｜—｜duration 120,reduce 30｜9
-5 箭雨｜area｜30/4/20｜120｜down｜offset 12000,rx 4000,rz 3000｜8
+5 箭雨｜area｜22/4/20｜120｜down｜offset 10000,rx 6000,rz 3000｜8
 ### volt 曜獅（獅族祭司）
 0 日輪掌｜melee｜8/4/16｜60｜stun 36｜range 7500｜4
 1 聖印陷阱｜trap｜18/1/16｜50｜stun 60｜offset 7000,arm 30,life 420,rx 2500,rz 2000｜8
 2 瞬光｜teleport｜10/4/16｜50｜hit｜distance 20000,range 6000｜5
 3 曜光波｜projectile｜22/1/22｜90｜down｜speed 1200,count 1,life 40,zHalf 1500｜6
 4 曜日護盾｜shield｜6/1/10｜0｜—｜duration 90,reduce 20｜9
-5 天雷落｜area｜36/4/20｜130｜down｜offset 18000,rx 3500,rz 2500｜8
+5 天雷落｜area｜24/4/20｜130｜down｜offset 12000,rx 7000,rz 2500｜8
 ### moss 青禾（德魯伊）
 0 藤鞭｜melee｜12/6/18｜65｜hit｜range 14000｜3
 1 種子彈｜projectile｜10/1/18｜20｜hit｜speed 800,count 3,interval 8,life 50,zHalf 1500｜4
-2 破土根｜area｜28/6/18｜100｜down｜offset 15000,rx 3000,rz 2500｜6
+2 破土根｜area｜20/6/18｜100｜down｜offset 10500,rx 5500,rz 2500｜6
 3 花粉霧｜area｜14/12/20｜30｜stun 45｜offset 7000,rx 6000,rz 4000｜7
-4 橡杖斬｜lunge｜12/10/20｜95｜down｜speed 700｜5
+4 橡杖斬｜lunge｜8/10/20｜115｜down｜speed 800｜4
 5 回春｜heal｜30/1/20｜0｜—｜pct 15,uses 2｜10
 ### tide 深藍（海民勇士）
 0 錨鍊鉤｜grab｜16/4/28｜70｜down｜range 16000,pull｜6

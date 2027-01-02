@@ -252,7 +252,7 @@ export class ServerFighterSource implements FighterSource {
       mode,
       cpuSkillSupported: true,
       singleSpecialSupported: true,
-      signatureRuleSupported: 2,
+      signatureRuleSupported: 3,
     };
     if (challengeCard !== undefined) {
       payload.challengeCard = challengeCard;

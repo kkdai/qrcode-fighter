@@ -508,7 +508,7 @@ export function resolveFighterFrame(
 
   if (f.action === 'special' && f.specialSlot !== null) {
     actionName = `special${f.specialSlot}`;
-    const sp = getSpecial(f.characterId, f.specialSlot);
+    const sp = getSpecial(f.characterId, f.specialSlot, f.specialRev ?? 1);
     if (f.actionTick < sp.startup) {
       frameIdx = 0;
     } else if (f.actionTick < sp.startup + sp.active) {

@@ -147,8 +147,8 @@ export const SPECIALS: Readonly<Record<CharacterId, readonly [SpecialSpec, Speci
     },
     {
       characterId: 2, slot: 5, name: '箭雨', kind: 'area',
-      startup: 30, active: 4, recovery: 20, power: 120, effect: { type: 'down' },
-      offset: 12000, rx: 4000, rz: 3000, cooldownSec: 8,
+      startup: 22, active: 4, recovery: 20, power: 120, effect: { type: 'down' },
+      offset: 10000, rx: 6000, rz: 3000, cooldownSec: 8,
     },
   ],
   // 3: volt 曜獅
@@ -180,8 +180,8 @@ export const SPECIALS: Readonly<Record<CharacterId, readonly [SpecialSpec, Speci
     },
     {
       characterId: 3, slot: 5, name: '天雷落', kind: 'area',
-      startup: 36, active: 4, recovery: 20, power: 130, effect: { type: 'down' },
-      offset: 18000, rx: 3500, rz: 2500, cooldownSec: 8,
+      startup: 24, active: 4, recovery: 20, power: 130, effect: { type: 'down' },
+      offset: 12000, rx: 7000, rz: 2500, cooldownSec: 8,
     },
   ],
   // 4: moss 青禾
@@ -198,8 +198,8 @@ export const SPECIALS: Readonly<Record<CharacterId, readonly [SpecialSpec, Speci
     },
     {
       characterId: 4, slot: 2, name: '破土根', kind: 'area',
-      startup: 28, active: 6, recovery: 18, power: 100, effect: { type: 'down' },
-      offset: 15000, rx: 3000, rz: 2500, cooldownSec: 6,
+      startup: 20, active: 6, recovery: 18, power: 100, effect: { type: 'down' },
+      offset: 10500, rx: 5500, rz: 2500, cooldownSec: 6,
     },
     {
       characterId: 4, slot: 3, name: '花粉霧', kind: 'area',
@@ -208,8 +208,8 @@ export const SPECIALS: Readonly<Record<CharacterId, readonly [SpecialSpec, Speci
     },
     {
       characterId: 4, slot: 4, name: '橡杖斬', kind: 'lunge',
-      startup: 12, active: 10, recovery: 20, power: 95, effect: { type: 'down' },
-      speed: 700, cooldownSec: 5,
+      startup: 8, active: 10, recovery: 20, power: 115, effect: { type: 'down' },
+      speed: 800, cooldownSec: 4,
     },
     {
       characterId: 4, slot: 5, name: '回春', kind: 'heal',
@@ -252,6 +252,40 @@ export const SPECIALS: Readonly<Record<CharacterId, readonly [SpecialSpec, Speci
   ],
 };
 
-export function getSpecial(characterId: CharacterId, slot: MoveSlot): SpecialSpec {
+export type SpecialRev = 1 | 2;
+
+/** Legacy rev-1 stat overrides for the 4 moves buffed in balance rev 2 (preserved for replay parity). */
+const SPECIAL_REV1_OVERRIDES: Readonly<Record<string, SpecialSpec>> = {
+  '2:5': {
+    characterId: 2, slot: 5, name: '箭雨', kind: 'area',
+    startup: 30, active: 4, recovery: 20, power: 120, effect: { type: 'down' },
+    offset: 12000, rx: 4000, rz: 3000, cooldownSec: 8,
+  },
+  '3:5': {
+    characterId: 3, slot: 5, name: '天雷落', kind: 'area',
+    startup: 36, active: 4, recovery: 20, power: 130, effect: { type: 'down' },
+    offset: 18000, rx: 3500, rz: 2500, cooldownSec: 8,
+  },
+  '4:2': {
+    characterId: 4, slot: 2, name: '破土根', kind: 'area',
+    startup: 28, active: 6, recovery: 18, power: 100, effect: { type: 'down' },
+    offset: 15000, rx: 3000, rz: 2500, cooldownSec: 6,
+  },
+  '4:4': {
+    characterId: 4, slot: 4, name: '橡杖斬', kind: 'lunge',
+    startup: 12, active: 10, recovery: 20, power: 95, effect: { type: 'down' },
+    speed: 700, cooldownSec: 5,
+  },
+};
+
+export function getSpecial(
+  characterId: CharacterId,
+  slot: MoveSlot,
+  rev: SpecialRev = 2,
+): SpecialSpec {
+  if (rev === 1) {
+    const legacy = SPECIAL_REV1_OVERRIDES[`${characterId}:${slot}`];
+    if (legacy) return legacy;
+  }
   return SPECIALS[characterId][slot];
 }

@@ -43,12 +43,13 @@ function mixUint32(h: number, v: number): number {
 /**
  * Deterministically picks the fighter's single signature move slot from its 3-move triple.
  * - Rule 1 (legacy): moves[(hp + atk + def) % 3]
- * - Rule 2 (rarity-weighted, default): pure uint32 mix of characterId, moves, base, paletteId, growthId
+ * - Rule 2 (rarity-weighted): pure uint32 mix of characterId, moves, base, paletteId, growthId
  *   yielding ~3% elite, ~22% rare, ~75% common per character.
+ * - Rule 3 (default): identical draw result to Rule 2 (paired with balance rev 2 move stats in sim).
  */
 export function signatureSlot(
   fighter: SignatureSlotFighter,
-  rule: SignatureRule = 2,
+  rule: SignatureRule = 3,
 ): MoveSlot {
   if (rule === 1) {
     const idx = (fighter.base.hp + fighter.base.atk + fighter.base.def) % 3;

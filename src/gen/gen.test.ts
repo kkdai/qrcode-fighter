@@ -399,6 +399,9 @@ describe('large-scale statistical distribution & budget invariant', () => {
     for (let i = 0; i < N; i += 1) {
       const f = generateFighter(qrHash(`r2-qr-${i}`), secret);
       const slot = signatureSlot(f, 2);
+      // Rule 3 (and default) must match Rule 2 bit-for-bit on every fighter
+      expect(signatureSlot(f, 3)).toBe(slot);
+      expect(signatureSlot(f)).toBe(slot);
       expect(f.moves).toContain(slot);
       perCharSlot[f.characterId]![slot]! += 1;
       const tier = getMoveTier(f.characterId, slot);

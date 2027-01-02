@@ -49,7 +49,7 @@ function commandForIdx(idx: 0 | 1 | 2, facing: 1 | -1): Input {
 const ALL_36_SPECS: Array<{ charId: CharacterId; slot: MoveSlot; spec: SpecialSpec }> = [];
 for (const charId of [0, 1, 2, 3, 4, 5] as const) {
   for (const slot of [0, 1, 2, 3, 4, 5] as const) {
-    ALL_36_SPECS.push({ charId, slot, spec: getSpecial(charId, slot) });
+    ALL_36_SPECS.push({ charId, slot, spec: getSpecial(charId, slot, 1) });
   }
 }
 
@@ -717,5 +717,148 @@ describe('M2 combat edge-case rules (from COMBAT.md)', () => {
     for (const slot of seenSpecialSlots) {
       expect(slot).toBe(3);
     }
+  });
+
+  it('keeps rev 1 stats for rules 1 & 2 (no specialRev on state) and applies balance rev 2 buffs for rule 3 (preserved across ticks)', () => {
+    const findRuleFighter = (cid: CharacterId, slot: MoveSlot, rule: 1 | 2 | 3): Fighter => {
+      const pool: MoveSlot[] = [0, 1, 2, 3, 4, 5];
+      const others = pool.filter((s) => s !== slot);
+      for (let a = 0; a < others.length; a += 1) {
+        for (let b = a + 1; b < others.length; b += 1) {
+          const moves = [slot, others[a]!, others[b]!].sort((x, y) => x - y) as [MoveSlot, MoveSlot, MoveSlot];
+          for (let hp = 1000; hp <= 1020; hp += 1) {
+            for (let pal = 0; pal < 12; pal += 1) {
+              const cand: Fighter = {
+                ruleVersion: 'v1',
+                characterId: cid,
+                paletteId: pal as Fighter['paletteId'],
+                moves,
+                base: { hp, atk: 100, def: 100 },
+                growthId: 0,
+              };
+              if (signatureSlot(cand, rule) === slot) return cand;
+            }
+          }
+        }
+      }
+      throw new Error(`No fighter for ${cid}/${slot} rule ${rule}`);
+    };
+
+    const dummy = makeFighter(0, [0, 1, 2]);
+    const specialTrigger = INPUT_DEFEND | INPUT_ATTACK;
+
+    // 1) Three buffed area moves: 2/5 箭雨, 3/5 天雷落, 4/2 破土根
+    // At close distance dx = 6000: rev 1 (rules 1 & 2) MISSES; rev 2 (rule 3) HITS at the new faster startup!
+    const areaCases: Array<{
+      cid: CharacterId;
+      slot: MoveSlot;
+      oldStartup: number;
+      newStartup: number;
+      cooldownSec: number;
+    }> = [
+      { cid: 2, slot: 5, oldStartup: 30, newStartup: 22, cooldownSec: 8 },
+      { cid: 3, slot: 5, oldStartup: 36, newStartup: 24, cooldownSec: 8 },
+      { cid: 4, slot: 2, oldStartup: 28, newStartup: 20, cooldownSec: 6 },
+    ];
+
+    for (const tc of areaCases) {
+      // Rules 1 & 2 -> no specialRev, legacy startup, misses at dx=6000
+      for (const rule of [1, 2] as const) {
+        const fA = findRuleFighter(tc.cid, tc.slot, rule);
+        let st = createMatch({
+          fighters: [
+            { fighter: fA, level: 1 },
+            { fighter: dummy, level: 1 },
+          ],
+          seed: 77,
+          singleSpecial: true,
+          signatureRule: rule,
+        });
+        expect('specialRev' in st.fighters[0]).toBe(false);
+        st.fighters[0].x = 30000;
+        st.fighters[1].x = 36000; // dx = 6000
+        const initHp = st.fighters[1].hp;
+        st = step(st, [specialTrigger, 0]);
+        expect(st.fighters[0].specialSlot).toBe(tc.slot);
+        expect(st.fighters[0].cooldowns[st.fighters[0].signatureIdx!]).toBe(tc.cooldownSec * 60);
+        for (let t = 0; t < tc.oldStartup + 10; t += 1) {
+          st = step(st, [0, 0]);
+        }
+        expect(st.fighters[1].hp).toBe(initHp); // rev 1 misses at dx=6000
+        expect('specialRev' in st.fighters[0]).toBe(false);
+      }
+
+      // Rule 3 -> specialRev === 2 preserved across ticks, hits at dx=6000 right on newStartup
+      const fA3 = findRuleFighter(tc.cid, tc.slot, 3);
+      let st3 = createMatch({
+        fighters: [
+          { fighter: fA3, level: 1 },
+          { fighter: dummy, level: 1 },
+        ],
+        seed: 77,
+        singleSpecial: true,
+        signatureRule: 3,
+      });
+      expect(st3.fighters[0].specialRev).toBe(2);
+      st3.fighters[0].x = 30000;
+      st3.fighters[1].x = 36000; // dx = 6000
+      const initHp3 = st3.fighters[1].hp;
+      st3 = step(st3, [specialTrigger, 0]);
+      expect(st3.fighters[0].specialSlot).toBe(tc.slot);
+      expect(st3.fighters[0].specialRev).toBe(2);
+      // Before newStartup -> not hit yet
+      for (let t = 1; t < tc.newStartup; t += 1) {
+        st3 = step(st3, [0, 0]);
+      }
+      expect(st3.fighters[1].hp).toBe(initHp3);
+      // On newStartup -> connects!
+      st3 = step(st3, [0, 0]);
+      expect(st3.fighters[1].hp).toBeLessThan(initHp3);
+      expect(st3.fighters[0].specialRev).toBe(2);
+    }
+
+    // 2) 4/4 橡杖斬: rev 1 (startup 12, power 95, speed 700, cd 5s=300) vs rev 2 (startup 8, power 115, speed 800, cd 4s=240)
+    const fMossR2 = findRuleFighter(4, 4, 2);
+    let stOld = createMatch({
+      fighters: [
+        { fighter: fMossR2, level: 1 },
+        { fighter: dummy, level: 1 },
+      ],
+      seed: 88,
+      singleSpecial: true,
+      signatureRule: 2,
+    });
+    expect('specialRev' in stOld.fighters[0]).toBe(false);
+    stOld.fighters[0].x = 30000;
+    stOld.fighters[1].x = 35000;
+    const oldHp0 = stOld.fighters[1].hp;
+    stOld = step(stOld, [specialTrigger, 0]);
+    expect(stOld.fighters[0].cooldowns[stOld.fighters[0].signatureIdx!]).toBe(5 * 60);
+    for (let t = 1; t < 12; t += 1) stOld = step(stOld, [0, 0]);
+    expect(stOld.fighters[1].hp).toBe(oldHp0); // rev 1 hasn't hit before tick 12
+    for (let t = 0; t < 10; t += 1) stOld = step(stOld, [0, 0]);
+    expect(oldHp0 - stOld.fighters[1].hp).toBe(95); // power 95 * 100 / 100
+
+    const fMossR3 = findRuleFighter(4, 4, 3);
+    let stNew = createMatch({
+      fighters: [
+        { fighter: fMossR3, level: 1 },
+        { fighter: dummy, level: 1 },
+      ],
+      seed: 88,
+      singleSpecial: true,
+      signatureRule: 3,
+    });
+    expect(stNew.fighters[0].specialRev).toBe(2);
+    stNew.fighters[0].x = 30000;
+    stNew.fighters[1].x = 35000;
+    const newHp0 = stNew.fighters[1].hp;
+    stNew = step(stNew, [specialTrigger, 0]);
+    expect(stNew.fighters[0].cooldowns[stNew.fighters[0].signatureIdx!]).toBe(4 * 60);
+    for (let t = 1; t < 8; t += 1) stNew = step(stNew, [0, 0]);
+    expect(stNew.fighters[1].hp).toBe(newHp0); // rev 2 hasn't hit before tick 8
+    for (let t = 0; t < 10; t += 1) stNew = step(stNew, [0, 0]);
+    expect(newHp0 - stNew.fighters[1].hp).toBe(115); // power 115 * 100 / 100
+    expect(stNew.fighters[0].specialRev).toBe(2);
   });
 });

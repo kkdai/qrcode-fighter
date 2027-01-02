@@ -973,7 +973,7 @@ async function main(): Promise<void> {
     let p2Config = { fighter: p1, level: rule === 'fair' ? 15 : p1.level };
     let seed = matchSeed;
     let useSingleSpecial = true;
-    let useSignatureRule: SignatureRule = 2;
+    let useSignatureRule: SignatureRule = 3;
 
     if (mode === 'pvp') {
       const p2 = collection.find((f) => f.id === pickP2.value) ?? p1;
@@ -989,7 +989,8 @@ async function main(): Promise<void> {
             ? clampPlayerCpuSkill(started.cpuSkill)
             : MAX_CPU_SKILL;
         useSingleSpecial = started.singleSpecial === true;
-        useSignatureRule = started.signatureRule === 2 ? 2 : 1;
+        useSignatureRule =
+          started.signatureRule === 3 ? 3 : started.signatureRule === 2 ? 2 : 1;
         seed = started.seed;
         p1Config = { fighter: started.fighters[0].fighter as OwnedFighter, level: started.fighters[0].level };
         p2Config = { fighter: started.fighters[1].fighter as OwnedFighter, level: started.fighters[1].level };

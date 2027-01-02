@@ -323,8 +323,14 @@ export function createRequestHandler(
         }
         const useCpuSkill = rawCpuSkillSupported === true;
         const singleSpecial = rawSingleSpecialSupported === true;
-        const signatureRule: 2 | undefined =
-          singleSpecial && body?.signatureRuleSupported === 2 ? 2 : undefined;
+        const rawSigRule = body?.signatureRuleSupported;
+        const signatureRule: 2 | 3 | undefined = singleSpecial
+          ? rawSigRule === 3
+            ? 3
+            : rawSigRule === 2
+              ? 2
+              : undefined
+          : undefined;
 
         const matchId = `m_${randomBytes(12).toString('hex')}`;
         const seed = (randomBytes(4).readUInt32BE(0) >>> 0) || 1;
@@ -365,7 +371,9 @@ export function createRequestHandler(
           fighters: rec.fighters,
           ...(rec.cpuSkill !== undefined ? { cpuSkill: rec.cpuSkill } : {}),
           ...(rec.singleSpecial ? { singleSpecial: true } : {}),
-          ...(rec.signatureRule === 2 ? { signatureRule: 2 } : {}),
+          ...(rec.signatureRule === 2 || rec.signatureRule === 3
+            ? { signatureRule: rec.signatureRule }
+            : {}),
         });
       }
 

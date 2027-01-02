@@ -22,7 +22,7 @@ export {
 } from './sim.ts';
 export type { UsableSpecial } from './sim.ts';
 export { SPECIALS, getSpecial } from './specials.ts';
-export type { SpecialEffect, SpecialKind, SpecialSpec } from './specials.ts';
+export type { SpecialEffect, SpecialKind, SpecialRev, SpecialSpec } from './specials.ts';
 export {
   CHAR_HEIGHT,
   DOUBLE_TAP_WINDOW,
