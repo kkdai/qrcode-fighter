@@ -22,3 +22,17 @@ node tools/sfx/build.mjs <素材資料夾>
 ```
 
 配方都在 `build.mjs`。輸出是一個 FLAC（各瀏覽器都能解、沒有 MP3 的開頭延遲）加上 `sfx.json` 位置表。
+
+## 人物語音（不在本 repo）
+
+線上版另有 `public/sfx/voice.mp3` 與 `voice.json`，由 ElevenLabs SFX v3 免費方案產生，僅供非商業使用。條款不允許把產生的音效當獨立檔案散布，所以兩檔列在 `.gitignore`；缺檔時遊戲照常運作。
+
+要自己產生：把 API key 存成檔案（需有 Sound Effects 權限），先看清單與點數，再加 `--run`：
+
+```bash
+node tools/sfx/eleven.mjs <輸出資料夾>
+ELEVENLABS_KEY_FILE=<金鑰檔> node tools/sfx/eleven.mjs <輸出資料夾> --run
+node tools/sfx/voices.mjs <輸出資料夾>
+```
+
+`voices.mjs` 的 `CUTS` 是依目前那批錄音手挑的切點，重新產生後要重挑。

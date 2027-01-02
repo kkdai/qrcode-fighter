@@ -71,6 +71,8 @@ GEN_SECRET="s" npm run gen -- "任意文字" --level 15  # M0 CLI
 
 ## 授權
 
-程式碼與角色圖以 [MIT](LICENSE) 授權釋出；音效檔混自 CC0 素材，來源見 `tools/sfx/README.md`。
+程式碼與角色圖以 [MIT](LICENSE) 授權釋出；基礎音效檔混自 CC0 素材，來源見 `tools/sfx/README.md`。
+
+線上版的人物語音與部分專屬武器聲音由 [ElevenLabs](https://elevenlabs.io) 免費方案產生，僅供非商業使用；相關音檔（`public/sfx/voice.mp3`、`public/sfx/voice.json`）不收錄於本 repo，也不屬於 MIT 授權範圍。未包含語音檔時，遊戲與建置皆會正常運作並自動以 CC0 與合成音效發聲。
 
 想做這個遊戲的起點是 [html5-lf2](https://github.com/s911415/html5-lf2)，但本專案是重新撰寫的，沒有使用它的程式碼，也沒有使用《小朋友齊打交 2》的角色、圖片或音效。

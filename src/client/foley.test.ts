@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,10 +15,13 @@ import type { MatchState } from '../sim/index.ts';
 import { SoundEngine, playBattleAudio } from './audio.ts';
 import type { SampleManifest } from './audio.ts';
 import {
+  ATTACK_VOICE_MIN_INTERVAL_TICKS,
   FOOTSTEP_MIN_INTERVAL_TICKS,
+  HURT_VOICE_MIN_INTERVAL_TICKS,
   LOCOMOTION_FRAME_COUNT,
   NORMAL_ATTACK_SWING,
   RUN_FRAME_TICKS,
+  SAME_CHAR_VOICE_RATE_P2,
   SHOE_MATERIAL,
   SPECIAL_FOLEY_TABLE,
   WALK_FRAME_TICKS,
@@ -99,6 +102,22 @@ describe('foley asset invariants (sprite durations & sfx.json coverage)', () => 
       expect(keys.has(name), `missing "${name}" in public/sfx/sfx.json`).toBe(true);
     }
   });
+
+  const voiceManifestPath = resolve(ROOT, 'public/sfx/voice.json');
+  it.skipIf(!existsSync(voiceManifestPath))(
+    'contains all 6x6 voice & exclusive weapon keys in public/sfx/voice.json when present',
+    () => {
+      const manifest = JSON.parse(readFileSync(voiceManifestPath, 'utf8')) as SampleManifest;
+      const keys = new Set(Object.keys(manifest));
+      for (const cid of [0, 1, 2, 3, 4, 5] as CharacterId[]) {
+        const code = CHARACTERS[cid].code;
+        for (const prefix of ['attack', 'shout', 'hurt', 'ko', 'swing', 'hit']) {
+          const k = `${prefix}_${code}`;
+          expect(keys.has(k), `missing "${k}" in public/sfx/voice.json`).toBe(true);
+        }
+      }
+    },
+  );
 });
 
 describe('deriveFoley (materials, footsteps, jump/land, fall/KO, weapons, specials, hits/blocks)', () => {
@@ -382,6 +401,310 @@ describe('deriveFoley (materials, footsteps, jump/land, fall/KO, weapons, specia
       expect.objectContaining({ name: 'hit_blade', gain: 0.7, category: 'hit' }),
     );
   });
+
+  it('enforces voice probability boundaries, intervals, shout, KO/double-KO/timeout, multiHit, block/shield, and same-char pitch', () => {
+    // 1. Attack voice probability boundaries & 40-tick interval
+    const base = makeMatch(0, 1); // forge vs chime
+    const makeAtkStep = (
+      act: NormalAttackAction,
+      tick: number,
+      state: ReturnType<typeof createFoleyState>,
+      randVal: number,
+    ) => {
+      const trig = act === 'airAttack' ? 1 : Math.max(0, ACTIONS[act].activeRange![0] - 3);
+      const prev: MatchState = {
+        ...base,
+        tick: tick - 1,
+        fighters: [{ ...base.fighters[0], action: act, actionTick: Math.max(0, trig - 1), attackSeq: tick }, base.fighters[1]],
+      };
+      const next: MatchState = {
+        ...prev,
+        tick,
+        fighters: [{ ...prev.fighters[0], action: act, actionTick: trig, attackSeq: tick }, prev.fighters[1]],
+      };
+      return deriveFoley(prev, next, [], state, { voiceEnabled: true, rand: () => randVal }).filter(
+        (e) => e.voiceKind === 'attack',
+      );
+    };
+
+    expect(makeAtkStep('jab3', 10, createFoleyState(), 0.69)).toHaveLength(1);
+    expect(makeAtkStep('jab3', 10, createFoleyState(), 0.7)).toHaveLength(0);
+    expect(makeAtkStep('jab1', 10, createFoleyState(), 0.24)).toHaveLength(1);
+    expect(makeAtkStep('jab1', 10, createFoleyState(), 0.25)).toHaveLength(0);
+
+    const atkState = createFoleyState();
+    expect(makeAtkStep('runAttack', 50, atkState, 0.1)).toHaveLength(1);
+    expect(makeAtkStep('runAttack', 50 + ATTACK_VOICE_MIN_INTERVAL_TICKS - 1, atkState, 0.1)).toHaveLength(0);
+    expect(makeAtkStep('runAttack', 50 + ATTACK_VOICE_MIN_INTERVAL_TICKS, atkState, 0.1)).toHaveLength(1);
+
+    // 2. Shout voice on entering special tick 0 (100%, gain 1)
+    const spNext: MatchState = {
+      ...base,
+      tick: 20,
+      fighters: [{ ...base.fighters[0], action: 'special', specialSlot: 0, actionTick: 0, attackSeq: 1 }, base.fighters[1]],
+    };
+    const shoutEvs = deriveFoley(base, spNext, [], createFoleyState(), {
+      voiceEnabled: true,
+      rand: () => 0.99,
+    }).filter((e) => e.voiceKind === 'shout');
+    expect(shoutEvs).toEqual([
+      expect.objectContaining({ name: 'shout_forge', side: 0, gain: 1, voiceKind: 'shout' }),
+    ]);
+
+    // 3. Hurt voice: light 35%, medium 65%, heavy/knockdown 100%, block/shield skipped, multiHit once, 24-tick interval (knockdown bypasses)
+    const makeHit = (overrides: Partial<ImpactEvent>): ImpactEvent => ({
+      attacker: 0,
+      victim: 1,
+      damage: 30,
+      level: 'light',
+      source: 'melee',
+      dir: 1,
+      zone: 'body',
+      shielded: false,
+      hitFromBehind: false,
+      multiHit: false,
+      ...overrides,
+    });
+    const nextAt = (tick: number, attackSeq = 1): MatchState => ({
+      ...base,
+      tick,
+      fighters: [{ ...base.fighters[0], attackSeq }, base.fighters[1]],
+    });
+
+    expect(
+      deriveFoley(base, nextAt(10), [makeHit({ level: 'light' })], createFoleyState(), {
+        voiceEnabled: true,
+        rand: () => 0.34,
+      }).filter((e) => e.voiceKind === 'hurt'),
+    ).toEqual([
+      expect.objectContaining({ name: 'hurt_chime', side: 1, gain: 0.9, delay: 0.04 }),
+    ]);
+    expect(
+      deriveFoley(base, nextAt(10), [makeHit({ level: 'light' })], createFoleyState(), {
+        voiceEnabled: true,
+        rand: () => 0.35,
+      }).filter((e) => e.voiceKind === 'hurt'),
+    ).toHaveLength(0);
+    expect(
+      deriveFoley(base, nextAt(10), [makeHit({ level: 'medium' })], createFoleyState(), {
+        voiceEnabled: true,
+        rand: () => 0.64,
+      }).filter((e) => e.voiceKind === 'hurt'),
+    ).toHaveLength(1);
+    expect(
+      deriveFoley(base, nextAt(10), [makeHit({ level: 'medium' })], createFoleyState(), {
+        voiceEnabled: true,
+        rand: () => 0.65,
+      }).filter((e) => e.voiceKind === 'hurt'),
+    ).toHaveLength(0);
+    // Block & shield -> no hurt voice
+    expect(
+      deriveFoley(base, nextAt(10), [makeHit({ level: 'block' })], createFoleyState(), {
+        voiceEnabled: true,
+        rand: () => 0,
+      }).filter((e) => e.voiceKind === 'hurt'),
+    ).toHaveLength(0);
+    expect(
+      deriveFoley(base, nextAt(10), [makeHit({ level: 'heavy', shielded: true })], createFoleyState(), {
+        voiceEnabled: true,
+        rand: () => 0,
+      }).filter((e) => e.voiceKind === 'hurt'),
+    ).toHaveLength(0);
+
+    // MultiHit fires only once for same attackSeq, and 24-tick interval is bypassed by knockdown
+    const hurtState = createFoleyState();
+    expect(
+      deriveFoley(base, nextAt(100, 7), [makeHit({ level: 'heavy', multiHit: true })], hurtState, {
+        voiceEnabled: true,
+        rand: () => 0,
+      }).filter((e) => e.voiceKind === 'hurt'),
+    ).toHaveLength(1);
+    expect(
+      deriveFoley(base, nextAt(105, 7), [makeHit({ level: 'heavy', multiHit: true })], hurtState, {
+        voiceEnabled: true,
+        rand: () => 0,
+      }).filter((e) => e.voiceKind === 'hurt'),
+    ).toHaveLength(0);
+    // Within 24 ticks -> normal heavy suppressed, knockdown bypasses!
+    expect(
+      deriveFoley(
+        base,
+        nextAt(100 + HURT_VOICE_MIN_INTERVAL_TICKS - 1, 8),
+        [makeHit({ level: 'heavy' })],
+        hurtState,
+        { voiceEnabled: true, rand: () => 0 },
+      ).filter((e) => e.voiceKind === 'hurt'),
+    ).toHaveLength(0);
+    expect(
+      deriveFoley(
+        base,
+        nextAt(100 + HURT_VOICE_MIN_INTERVAL_TICKS - 1, 9),
+        [makeHit({ level: 'knockdown' })],
+        hurtState,
+        { voiceEnabled: true, rand: () => 0 },
+      ).filter((e) => e.voiceKind === 'hurt'),
+    ).toHaveLength(1);
+
+    // 4. KO replaces hurt; double KO plays both; timeout plays none
+    const koNext: MatchState = {
+      ...base,
+      tick: 200,
+      winner: 0,
+      endReason: 'ko',
+      fighters: [base.fighters[0], { ...base.fighters[1], hp: 0, action: 'ko' }],
+    };
+    const koEvs = deriveFoley(base, koNext, [makeHit({ level: 'ko' })], createFoleyState(), {
+      voiceEnabled: true,
+      rand: () => 0,
+    });
+    expect(koEvs.filter((e) => e.voiceKind === 'ko')).toEqual([
+      expect.objectContaining({ name: 'ko_chime', side: 1, gain: 1, delay: 0.06 }),
+    ]);
+    expect(koEvs.filter((e) => e.voiceKind === 'hurt')).toHaveLength(0);
+
+    const doubleKo: MatchState = {
+      ...base,
+      tick: 200,
+      winner: 'draw',
+      endReason: 'ko',
+      fighters: [
+        { ...base.fighters[0], hp: 0, action: 'ko' },
+        { ...base.fighters[1], hp: 0, action: 'ko' },
+      ],
+    };
+    const dkoEvs = deriveFoley(base, doubleKo, [], createFoleyState(), { voiceEnabled: true }).filter(
+      (e) => e.voiceKind === 'ko',
+    );
+    expect(dkoEvs.map((e) => e.name)).toEqual(['ko_forge', 'ko_chime']);
+
+    const timeoutState: MatchState = {
+      ...base,
+      tick: 5400,
+      winner: 0,
+      endReason: 'timeout',
+      fighters: [base.fighters[0], { ...base.fighters[1], hp: 100 }],
+    };
+    expect(
+      deriveFoley(base, timeoutState, [], createFoleyState(), { voiceEnabled: true }).filter(
+        (e) => e.voiceKind === 'ko',
+      ),
+    ).toHaveLength(0);
+
+    // 5. Same-character mirror: side 1 voice rate = 0.94, side 0 rate = undefined
+    const mirror = makeMatch(4, 4); // moss vs moss
+    const mirrorShout: MatchState = {
+      ...mirror,
+      tick: 30,
+      fighters: [
+        { ...mirror.fighters[0], action: 'special', specialSlot: 0, actionTick: 0, attackSeq: 1 },
+        { ...mirror.fighters[1], action: 'special', specialSlot: 0, actionTick: 0, attackSeq: 1 },
+      ],
+    };
+    const mirrorVoices = deriveFoley(mirror, mirrorShout, [], createFoleyState(), {
+      voiceEnabled: true,
+    }).filter((e) => e.voiceKind === 'shout');
+    expect(mirrorVoices).toHaveLength(2);
+    expect(mirrorVoices[0]!.rate).toBeUndefined();
+    expect(mirrorVoices[1]!.rate).toBe(SAME_CHAR_VOICE_RATE_P2);
+  });
+
+  it('upgrades weapon swings/hits with exclusive voice sounds (with ember exceptions) and leaves CC0 unchanged when disabled', () => {
+    // Forge jab3 (swing_heavy) -> swing_forge (rate 0.88, gain 0.9) + CC0 swing_heavy (0.35x)
+    const forgeBase = makeMatch(0, 1);
+    const jab3Trig = Math.max(0, ACTIONS.jab3.activeRange![0] - 3);
+    const prevJab3: MatchState = {
+      ...forgeBase,
+      tick: 4,
+      fighters: [{ ...forgeBase.fighters[0], action: 'jab3', actionTick: Math.max(0, jab3Trig - 1), attackSeq: 1 }, forgeBase.fighters[1]],
+    };
+    const nextJab3: MatchState = {
+      ...prevJab3,
+      tick: 5,
+      fighters: [{ ...prevJab3.fighters[0], action: 'jab3', actionTick: jab3Trig, attackSeq: 1 }, prevJab3.fighters[1]],
+    };
+    const noVoice = deriveFoley(prevJab3, nextJab3, [], createFoleyState(), { voiceEnabled: false });
+    expect(noVoice.filter((e) => e.category === 'swing')).toEqual([
+      expect.objectContaining({ name: 'swing_heavy', gain: 0.9 }),
+    ]);
+    const withVoice = deriveFoley(prevJab3, nextJab3, [], createFoleyState(), {
+      voiceEnabled: true,
+      rand: () => 0.99,
+    });
+    expect(withVoice.filter((e) => e.category === 'swing')).toEqual([
+      expect.objectContaining({ name: 'swing_forge', gain: 0.9, rate: 0.88 }),
+      expect.objectContaining({ name: 'swing_heavy', gain: 0.9 * 0.35 }),
+    ]);
+
+    // Ember exceptions:
+    // (a) jab1 (swing_staff) stays pure CC0 (no swing_ember) AND melee hit stays pure CC0 hit_wood (no hit_ember)
+    const emberBase = makeMatch(2, 0);
+    const ePrev: MatchState = {
+      ...emberBase,
+      tick: 1,
+      fighters: [{ ...emberBase.fighters[0], action: 'jab1', actionTick: 0, attackSeq: 1 }, emberBase.fighters[1]],
+    };
+    const eNext: MatchState = {
+      ...ePrev,
+      tick: 2,
+      fighters: [{ ...ePrev.fighters[0], action: 'jab1', actionTick: 1, attackSeq: 1 }, ePrev.fighters[1]],
+    };
+    const emberStaffEvs = deriveFoley(ePrev, eNext, [], createFoleyState(), {
+      voiceEnabled: true,
+      rand: () => 0.99,
+    });
+    expect(emberStaffEvs.filter((e) => e.category === 'swing')).toEqual([
+      expect.objectContaining({ name: 'swing_staff', gain: 0.9 }),
+    ]);
+
+    const meleeHit: ImpactEvent = {
+      attacker: 0,
+      victim: 1,
+      damage: 25,
+      level: 'medium',
+      source: 'melee',
+      dir: 1,
+      zone: 'body',
+      shielded: false,
+      hitFromBehind: false,
+      multiHit: false,
+    };
+    const emberMeleeHits = deriveFoley(eNext, eNext, [meleeHit], createFoleyState(), {
+      voiceEnabled: true,
+      rand: () => 0.99,
+    }).filter((e) => e.category === 'hit');
+    expect(emberMeleeHits).toEqual([expect.objectContaining({ name: 'hit_wood', gain: 0.75 })]);
+
+    // (b) Ember bow (slot 0) -> swing_ember (0.9) + CC0 bow (0.45x); arrow hit -> hit_ember (0.7) + CC0 hit_blade (0.45x)
+    const bowPrev: MatchState = {
+      ...emberBase,
+      tick: 10,
+      fighters: [{ ...emberBase.fighters[0], action: 'special', specialSlot: 0, actionTick: 10, attackSeq: 2 }, emberBase.fighters[1]],
+    };
+    const bowNext: MatchState = {
+      ...bowPrev,
+      tick: 11,
+      fighters: [{ ...bowPrev.fighters[0], action: 'special', specialSlot: 0, actionTick: 11, attackSeq: 2 }, bowPrev.fighters[1]],
+    };
+    expect(
+      deriveFoley(bowPrev, bowNext, [], createFoleyState(), { voiceEnabled: true }).filter(
+        (e) => e.category === 'swing',
+      ),
+    ).toEqual([
+      expect.objectContaining({ name: 'swing_ember', gain: 0.9 }),
+      expect.objectContaining({ name: 'bow', gain: 0.9 * 0.45 }),
+    ]);
+
+    const arrowHit: ImpactEvent = { ...meleeHit, source: 'projectile' };
+    expect(
+      deriveFoley(bowNext, bowNext, [arrowHit], createFoleyState(), {
+        voiceEnabled: true,
+        rand: () => 0.99,
+      }).filter((e) => e.category === 'hit'),
+    ).toEqual([
+      expect.objectContaining({ name: 'hit_ember', gain: 0.7 }),
+      expect.objectContaining({ name: 'hit_blade', gain: 0.7 * 0.45 }),
+    ]);
+  });
 });
 
 describe('SoundEngine sample loading, fallback & 14-voice priority cap', () => {
@@ -584,5 +907,63 @@ describe('SoundEngine sample loading, fallback & 14-voice priority cap', () => {
     }
     expect(eng.playSample('step_metal', { priority: 'low' })).toBe(false);
     expect(eng.playSample('hit_blade', { priority: 'high' })).toBe(true);
+  });
+
+  it('loads sfx and voice packs independently, never fetches voice when voiceEnabled=false, and arbitrates per-side voice priority', async () => {
+    const voiceManifest: SampleManifest = {
+      attack_forge: [[0.1, 0.26]],
+      shout_forge: [[1.45, 1.37]],
+      hurt_forge: [[2.92, 0.36]],
+      ko_forge: [[4.69, 0.76]],
+    };
+
+    // 1. voiceEnabled=false -> zero requests to voice.*
+    const fakeNoVoice = createFakeAudioContextCtor();
+    const spyFetch = makeFetchOk();
+    const engNoVoice = new SoundEngine({
+      fetchImpl: spyFetch,
+      audioContextCtor: fakeNoVoice.Ctor,
+      voiceEnabled: false,
+    });
+    engNoVoice.unlock();
+    await engNoVoice.preloadSamples();
+    expect(engNoVoice.hasSamples()).toBe(true);
+    expect(engNoVoice.hasVoiceSamples()).toBe(false);
+    const urls = (spyFetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes('voice'))).toBe(false);
+
+    // 2. sfx fails, voice succeeds -> independent
+    const fakeVoiceOnly = createFakeAudioContextCtor();
+    const voiceOnlyFetch = vi.fn(async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes('voice.json')) return { ok: true, json: async () => voiceManifest } as unknown as Response;
+      if (s.includes('voice.mp3')) return { ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer } as unknown as Response;
+      return { ok: false, status: 500 } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const engVoiceOnly = new SoundEngine({
+      fetchImpl: voiceOnlyFetch,
+      audioContextCtor: fakeVoiceOnly.Ctor,
+      voiceEnabled: true,
+    });
+    engVoiceOnly.unlock();
+    await engVoiceOnly.preloadSamples();
+    expect(engVoiceOnly.hasSamples()).toBe(false);
+    expect(engVoiceOnly.hasVoiceSamples()).toBe(true);
+
+    // 3. Per-side voice arbitration: ko > hurt > shout > attack
+    expect(engVoiceOnly.playSample('attack_forge', { voiceSide: 0, voiceKind: 'attack' })).toBe(true);
+    // Higher priority (shout) interrupts attack with fade-out
+    expect(engVoiceOnly.playSample('shout_forge', { voiceSide: 0, voiceKind: 'shout' })).toBe(true);
+    expect(fakeVoiceOnly.startedSamples[0]!.stopCalled).toBe(true);
+    // Lower priority (attack) suppressed while shout is active
+    expect(engVoiceOnly.playSample('attack_forge', { voiceSide: 0, voiceKind: 'attack' })).toBe(false);
+    // Higher priority (hurt) interrupts shout
+    expect(engVoiceOnly.playSample('hurt_forge', { voiceSide: 0, voiceKind: 'hurt' })).toBe(true);
+    // Equal priority (hurt) interrupts hurt
+    expect(engVoiceOnly.playSample('hurt_forge', { voiceSide: 0, voiceKind: 'hurt' })).toBe(true);
+    // Highest priority (ko) interrupts hurt
+    expect(engVoiceOnly.playSample('ko_forge', { voiceSide: 0, voiceKind: 'ko' })).toBe(true);
+    // Lower priority (hurt) suppressed while ko is active
+    expect(engVoiceOnly.playSample('hurt_forge', { voiceSide: 0, voiceKind: 'hurt' })).toBe(false);
   });
 });

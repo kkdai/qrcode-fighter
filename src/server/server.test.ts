@@ -724,6 +724,18 @@ describe('Real HTTP/TCP socket crash hardening', () => {
       expect(flacRes.status).toBe(200);
       expect(flacRes.headers['Content-Type']).toBe('audio/flac');
       expect(flacRes.body.equals(dummyFlac)).toBe(true);
+
+      const dummyMp3 = Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00', 'binary');
+      writeFileSync(join(dir, 'sfx/voice.mp3'), dummyMp3);
+      const mp3Res = await handle({
+        method: 'GET',
+        url: '/sfx/voice.mp3',
+        headers: {},
+        rawBody: Buffer.alloc(0),
+      });
+      expect(mp3Res.status).toBe(200);
+      expect(mp3Res.headers['Content-Type']).toBe('audio/mpeg');
+      expect(mp3Res.body.equals(dummyMp3)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

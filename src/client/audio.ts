@@ -1,6 +1,11 @@
-import type { MatchState } from '../sim/index.ts';
-import { createFoleyState, deriveFoley, fighterXToPan } from './foley.ts';
-import type { FoleyState } from './foley.ts';
+import type { MatchState, Side } from '../sim/index.ts';
+import {
+  VOICE_PRIORITY,
+  createFoleyState,
+  deriveFoley,
+  fighterXToPan,
+} from './foley.ts';
+import type { FoleyState, VoiceKind } from './foley.ts';
 import { deriveImpactEvents } from './impact.ts';
 import type { ImpactEvent } from './impact.ts';
 
@@ -25,6 +30,11 @@ export type PlaySampleOptions = {
   rate?: number;
   delay?: number;
   priority?: SamplePriority;
+  /** Pitch randomization half-range (defaults to 0.04 for SFX, 0.02 for voice). */
+  rateJitter?: number;
+  /** Per-fighter voice channel slot (0 or 1); enables priority arbitration + 30ms fade-out interrupt. */
+  voiceSide?: Side;
+  voiceKind?: VoiceKind;
 };
 
 export type SampleManifest = Record<string, Array<[number, number]>>;
@@ -34,6 +44,10 @@ export type SoundEngineDeps = {
   audioContextCtor?: typeof AudioContext;
   manifestUrl?: string;
   audioUrl?: string;
+  voiceManifestUrl?: string;
+  voiceAudioUrl?: string;
+  /** Override build-time __HAS_VOICE__ flag (primarily for tests). */
+  voiceEnabled?: boolean;
 };
 
 type WebkitWindow = Window & {
@@ -42,13 +56,38 @@ type WebkitWindow = Window & {
 
 type ActiveSampleHandle = {
   priority: SamplePriority;
-  stop: () => void;
+  isVoice: boolean;
+  voiceSide?: Side;
+  voicePriority?: number;
+  stopImmediate: () => void;
+  fadeOutAndStop: (fadeSec: number) => void;
+};
+
+type PackLoadState = 'idle' | 'fetching' | 'fetched' | 'decoding' | 'ready' | 'failed';
+
+type SamplePack = {
+  readonly id: 'sfx' | 'voice';
+  readonly manifestUrl: string;
+  readonly audioUrl: string;
+  readonly available: boolean;
+  manifest: SampleManifest | null;
+  rawBytes: ArrayBuffer | null;
+  buffer: AudioBuffer | null;
+  loadState: PackLoadState;
+  loadPromise: Promise<void> | null;
 };
 
 const VARIATION_PITCH_OFFSETS = [-0.07, -0.035, 0, 0.035, 0.07] as const;
 const VARIATION_GAIN_OFFSETS = [-0.12, -0.05, 0.02, 0.08, 0.13] as const;
 const DEFAULT_MANIFEST_URL = './sfx/sfx.json';
 const DEFAULT_AUDIO_URL = './sfx/sfx.flac';
+const DEFAULT_VOICE_MANIFEST_URL = './sfx/voice.json';
+const DEFAULT_VOICE_AUDIO_URL = './sfx/voice.mp3';
+const VOICE_INTERRUPT_FADE_SEC = 0.03;
+
+function defaultVoiceAvailable(): boolean {
+  return typeof __HAS_VOICE__ !== 'undefined' && __HAS_VOICE__ === true;
+}
 
 function decodeAudioBufferCompat(ctx: AudioContext, raw: ArrayBuffer): Promise<AudioBuffer> {
   return new Promise((resolve, reject) => {
@@ -78,8 +117,9 @@ function decodeAudioBufferCompat(ctx: AudioContext, raw: ArrayBuffer): Promise<A
 /**
  * Hybrid Web Audio engine:
  * - Procedural synth for arcade hits, KO rumble, special cue, and zero-asset fallback.
- * - Background-loaded FLAC + JSON sample atlas for footsteps, landings, weapon swings, and hit/block layers.
- * - Uses a shared masterGain + DynamicsCompressorNode limiter.
+ * - Independent multi-pack loader for CC0 SFX (sfx.flac/json) and optional Voice/Weapon pack (voice.mp3/json).
+ * - Per-side voice priority channel (ko > hurt > shout > attack) with 30ms fade-out interrupt.
+ * - Shared masterGain + DynamicsCompressorNode limiter.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -87,39 +127,59 @@ export class SoundEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private enabled = true;
 
-  // Separate voice pools for synth (16) and sampled foley (14)
+  // Separate voice pools for synth (16) and sampled foley/voice (14)
   private activeVoices = 0;
   private readonly maxVoices = 16;
   private readonly activeSamples = new Set<ActiveSampleHandle>();
   private readonly maxSampleVoices = 14;
+  private readonly activeVoiceBySide: [ActiveSampleHandle | null, ActiveSampleHandle | null] = [
+    null,
+    null,
+  ];
 
   private readonly lastVariation = new Map<SoundEffect, number>();
   private readonly lastSampleVariation = new Map<string, number>();
 
-  // Sample loading state
   private readonly fetchImpl?: typeof fetch;
   private readonly audioContextCtor?: typeof AudioContext;
-  private readonly manifestUrl: string;
-  private readonly audioUrl: string;
-  private sampleManifest: SampleManifest | null = null;
-  private rawAudioBytes: ArrayBuffer | null = null;
-  private sampleBuffer: AudioBuffer | null = null;
-  private loadState: 'idle' | 'fetching' | 'fetched' | 'decoding' | 'ready' | 'failed' = 'idle';
-  private loadPromise: Promise<void> | null = null;
+  private readonly packs: readonly [SamplePack, SamplePack];
   private foleyState: FoleyState = createFoleyState();
 
   constructor(deps?: SoundEngineDeps) {
     this.fetchImpl = deps?.fetchImpl;
     this.audioContextCtor = deps?.audioContextCtor;
-    this.manifestUrl = deps?.manifestUrl ?? DEFAULT_MANIFEST_URL;
-    this.audioUrl = deps?.audioUrl ?? DEFAULT_AUDIO_URL;
+    const voiceAvail = deps?.voiceEnabled ?? defaultVoiceAvailable();
+    this.packs = [
+      {
+        id: 'sfx',
+        manifestUrl: deps?.manifestUrl ?? DEFAULT_MANIFEST_URL,
+        audioUrl: deps?.audioUrl ?? DEFAULT_AUDIO_URL,
+        available: true,
+        manifest: null,
+        rawBytes: null,
+        buffer: null,
+        loadState: 'idle',
+        loadPromise: null,
+      },
+      {
+        id: 'voice',
+        manifestUrl: deps?.voiceManifestUrl ?? DEFAULT_VOICE_MANIFEST_URL,
+        audioUrl: deps?.voiceAudioUrl ?? DEFAULT_VOICE_AUDIO_URL,
+        available: voiceAvail,
+        manifest: null,
+        rawBytes: null,
+        buffer: null,
+        loadState: 'idle',
+        loadPromise: null,
+      },
+    ];
   }
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
       this.suspend();
-    } else if (this.loadState === 'idle') {
+    } else if (this.packs.some((p) => p.available && p.loadState === 'idle')) {
       void this.preloadSamples();
     }
   }
@@ -128,8 +188,21 @@ export class SoundEngine {
     return this.enabled;
   }
 
+  /** True when the core CC0 sfx pack is decoded and ready. */
   hasSamples(): boolean {
-    return this.loadState === 'ready' && this.sampleBuffer !== null && this.sampleManifest !== null;
+    const sfx = this.packs[0];
+    return sfx.loadState === 'ready' && sfx.buffer !== null && sfx.manifest !== null;
+  }
+
+  /** True when the optional voice/exclusive-weapon pack is decoded and ready. */
+  hasVoiceSamples(): boolean {
+    const voice = this.packs[1];
+    return (
+      voice.available &&
+      voice.loadState === 'ready' &&
+      voice.buffer !== null &&
+      voice.manifest !== null
+    );
   }
 
   getActiveSampleVoices(): number {
@@ -140,80 +213,92 @@ export class SoundEngine {
     return this.foleyState;
   }
 
-  /** Resets per-match foley throttle/fall latches and retries sample load if a prior attempt failed. */
+  /** Resets per-match foley latches and retries any pack whose prior load failed. */
   resetBattleFoley(): void {
     this.foleyState = createFoleyState();
-    if (this.enabled && (this.loadState === 'idle' || this.loadState === 'failed')) {
-      this.loadState = 'idle';
-      this.loadPromise = null;
+    if (!this.enabled) return;
+    let shouldLoad = false;
+    for (const pack of this.packs) {
+      if (pack.available && (pack.loadState === 'idle' || pack.loadState === 'failed')) {
+        pack.loadState = 'idle';
+        pack.loadPromise = null;
+        shouldLoad = true;
+      }
+    }
+    if (shouldLoad) {
       void this.preloadSamples();
     }
   }
 
   /**
-   * Starts background fetch of sfx.json + sfx.flac (skipped when audio is disabled).
-   * Never throws and never emits console errors.
+   * Starts background fetch of all available packs (skipped when audio is disabled).
+   * Each pack loads, decodes, and fails independently without throwing or logging console errors.
    */
   preloadSamples(): Promise<void> {
     if (!this.enabled) return Promise.resolve();
-    if (this.loadState === 'ready') return Promise.resolve();
-    if (this.loadPromise) return this.loadPromise;
+    return Promise.all(this.packs.map((pack) => this.loadPack(pack))).then(() => undefined);
+  }
+
+  private loadPack(pack: SamplePack): Promise<void> {
+    if (!this.enabled || !pack.available) return Promise.resolve();
+    if (pack.loadState === 'ready') return Promise.resolve();
+    if (pack.loadPromise) return pack.loadPromise;
 
     const fetcher =
       this.fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
     if (!fetcher) {
-      this.loadState = 'failed';
+      pack.loadState = 'failed';
       return Promise.resolve();
     }
 
-    this.loadState = 'fetching';
-    this.loadPromise = (async () => {
+    pack.loadState = 'fetching';
+    pack.loadPromise = (async () => {
       try {
-        const [jsonRes, flacRes] = await Promise.all([
-          fetcher(this.manifestUrl),
-          fetcher(this.audioUrl),
+        const [jsonRes, audioRes] = await Promise.all([
+          fetcher(pack.manifestUrl),
+          fetcher(pack.audioUrl),
         ]);
-        if (!jsonRes.ok || !flacRes.ok) {
-          this.loadState = 'failed';
+        if (!jsonRes.ok || !audioRes.ok) {
+          pack.loadState = 'failed';
           return;
         }
         const [manifest, rawBytes] = await Promise.all([
           jsonRes.json() as Promise<SampleManifest>,
-          flacRes.arrayBuffer(),
+          audioRes.arrayBuffer(),
         ]);
         if (!manifest || typeof manifest !== 'object' || rawBytes.byteLength === 0) {
-          this.loadState = 'failed';
+          pack.loadState = 'failed';
           return;
         }
-        this.sampleManifest = manifest;
-        this.rawAudioBytes = rawBytes;
-        this.loadState = 'fetched';
+        pack.manifest = manifest;
+        pack.rawBytes = rawBytes;
+        pack.loadState = 'fetched';
 
         if (this.ctx) {
-          await this.decodeLoadedSamples(this.ctx);
+          await this.decodePack(pack, this.ctx);
         }
       } catch {
-        this.loadState = 'failed';
+        pack.loadState = 'failed';
       } finally {
-        this.loadPromise = null;
+        pack.loadPromise = null;
       }
     })();
 
-    return this.loadPromise;
+    return pack.loadPromise;
   }
 
-  private async decodeLoadedSamples(ctx: AudioContext): Promise<void> {
-    if (this.loadState !== 'fetched' || !this.rawAudioBytes) return;
-    this.loadState = 'decoding';
+  private async decodePack(pack: SamplePack, ctx: AudioContext): Promise<void> {
+    if (pack.loadState !== 'fetched' || !pack.rawBytes) return;
+    pack.loadState = 'decoding';
     try {
-      const decoded = await decodeAudioBufferCompat(ctx, this.rawAudioBytes);
-      this.sampleBuffer = decoded;
-      this.rawAudioBytes = null;
-      this.loadState = 'ready';
+      const decoded = await decodeAudioBufferCompat(ctx, pack.rawBytes);
+      pack.buffer = decoded;
+      pack.rawBytes = null;
+      pack.loadState = 'ready';
     } catch {
-      this.sampleBuffer = null;
-      this.rawAudioBytes = null;
-      this.loadState = 'failed';
+      pack.buffer = null;
+      pack.rawBytes = null;
+      pack.loadState = 'failed';
     }
   }
 
@@ -245,10 +330,13 @@ export class SoundEngine {
       this.masterGain = master;
       this.noiseBuffer = this.createNoiseBuffer(ctx);
 
-      if (this.loadState === 'fetched') {
-        void this.decodeLoadedSamples(ctx);
-      } else if (this.enabled && this.loadState === 'idle') {
-        void this.preloadSamples();
+      for (const pack of this.packs) {
+        if (!pack.available) continue;
+        if (pack.loadState === 'fetched') {
+          void this.decodePack(pack, ctx);
+        } else if (this.enabled && pack.loadState === 'idle') {
+          void this.loadPack(pack);
+        }
       }
       return ctx;
     } catch {
@@ -289,43 +377,74 @@ export class SoundEngine {
   }
 
   suspend(): void {
-    // Stop any queued/playing samples so resuming never bursts stale sounds
+    // Stop any queued/playing samples & voices immediately so pause/exit is silent and resume never bursts
     for (const handle of this.activeSamples) {
-      handle.stop();
+      handle.stopImmediate();
     }
     this.activeSamples.clear();
+    this.activeVoiceBySide[0] = null;
+    this.activeVoiceBySide[1] = null;
     if (!this.ctx) return;
     if (this.ctx.state === 'running') {
       void this.ctx.suspend().catch(() => {});
     }
   }
 
+  private findSampleInPacks(
+    name: string,
+  ): { buffer: AudioBuffer; variants: Array<[number, number]> } | null {
+    for (const pack of this.packs) {
+      if (pack.loadState !== 'ready' || !pack.buffer || !pack.manifest) continue;
+      const variants = pack.manifest[name];
+      if (variants && variants.length > 0) {
+        return { buffer: pack.buffer, variants };
+      }
+    }
+    return null;
+  }
+
   /**
-   * Plays a sampled foley slice from the loaded FLAC atlas.
-   * Returns true if started, false if unavailable, suspended, or dropped by voice cap.
+   * Plays a sampled foley or voice slice across all loaded packs.
+   * Returns true if started, false if unavailable, suspended, suppressed by higher-priority voice, or dropped by cap.
    */
   playSample(name: string, opts?: PlaySampleOptions): boolean {
     if (!this.enabled) return false;
-    if (!this.sampleBuffer || !this.sampleManifest) return false;
-    const variants = this.sampleManifest[name];
-    if (!variants || variants.length === 0) return false;
+    const found = this.findSampleInPacks(name);
+    if (!found) return false;
 
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return false;
     if (ctx.state === 'suspended') return false;
 
-    const priority: SamplePriority = opts?.priority ?? 'normal';
+    const isVoice = opts?.voiceSide !== undefined && opts?.voiceKind !== undefined;
+    const voiceSide = opts?.voiceSide;
+    const voicePriority = opts?.voiceKind ? VOICE_PRIORITY[opts.voiceKind] : undefined;
+
+    // Per-fighter voice channel arbitration: ko > hurt > shout > attack
+    if (isVoice && voiceSide !== undefined && voicePriority !== undefined) {
+      const existing = this.activeVoiceBySide[voiceSide];
+      if (existing && existing.voicePriority !== undefined) {
+        if (voicePriority < existing.voicePriority) {
+          return false;
+        }
+        existing.fadeOutAndStop(VOICE_INTERRUPT_FADE_SEC);
+        this.activeVoiceBySide[voiceSide] = null;
+      }
+    }
+
+    const priority: SamplePriority =
+      opts?.priority ?? (opts?.voiceKind === 'ko' ? 'high' : 'normal');
 
     if (this.activeSamples.size >= this.maxSampleVoices) {
       if (priority === 'low') {
         // Voice pool full -> drop footsteps first
         return false;
       }
-      // Try to evict an active low-priority (footstep) voice
+      // Evict an active low-priority (footstep) voice; never evict voices for footsteps
       let evicted = false;
       for (const h of this.activeSamples) {
-        if (h.priority === 'low') {
-          h.stop();
+        if (h.priority === 'low' && !h.isVoice) {
+          h.stopImmediate();
           this.activeSamples.delete(h);
           evicted = true;
           break;
@@ -334,10 +453,10 @@ export class SoundEngine {
       if (!evicted && priority !== 'high') {
         return false;
       }
-      // High priority (hit/block) is NEVER dropped
+      // High priority (hit/block/ko) is NEVER dropped
     }
 
-    // Pick a variation without repeating the previous index consecutively
+    const { buffer, variants } = found;
     let idx = 0;
     if (variants.length > 1) {
       const prev = this.lastSampleVariation.get(name) ?? -1;
@@ -351,13 +470,14 @@ export class SoundEngine {
 
     const baseRate = opts?.rate ?? 1;
     const baseGain = opts?.gain ?? 1;
-    const rate = baseRate * (0.96 + Math.random() * 0.08); // ±4%
+    const jitter = opts?.rateJitter ?? (isVoice ? 0.02 : 0.04);
+    const rate = baseRate * (1 - jitter + Math.random() * (jitter * 2));
     const gainVal = Math.max(0.0001, baseGain * (0.9 + Math.random() * 0.2)); // ±10%
     const when = ctx.currentTime + Math.max(0, opts?.delay ?? 0);
 
     try {
       const src = ctx.createBufferSource();
-      src.buffer = this.sampleBuffer;
+      src.buffer = buffer;
       src.playbackRate.value = rate;
 
       const gainNode = ctx.createGain();
@@ -382,6 +502,9 @@ export class SoundEngine {
 
       const cleanup = (): void => {
         this.activeSamples.delete(handle);
+        if (isVoice && voiceSide !== undefined && this.activeVoiceBySide[voiceSide] === handle) {
+          this.activeVoiceBySide[voiceSide] = null;
+        }
         try {
           src.disconnect();
           gainNode.disconnect();
@@ -393,7 +516,10 @@ export class SoundEngine {
 
       const handle: ActiveSampleHandle = {
         priority,
-        stop: () => {
+        isVoice,
+        voiceSide,
+        voicePriority,
+        stopImmediate: () => {
           try {
             src.stop();
           } catch {
@@ -401,9 +527,26 @@ export class SoundEngine {
           }
           cleanup();
         },
+        fadeOutAndStop: (fadeSec: number) => {
+          const now = ctx.currentTime;
+          try {
+            gainNode.gain.setValueAtTime(Math.max(0.0001, gainNode.gain.value), now);
+            gainNode.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+            src.stop(now + fadeSec + 0.005);
+          } catch {
+            cleanup();
+          }
+          this.activeSamples.delete(handle);
+          if (isVoice && voiceSide !== undefined && this.activeVoiceBySide[voiceSide] === handle) {
+            this.activeVoiceBySide[voiceSide] = null;
+          }
+        },
       };
 
       this.activeSamples.add(handle);
+      if (isVoice && voiceSide !== undefined) {
+        this.activeVoiceBySide[voiceSide] = handle;
+      }
       src.onended = cleanup;
       src.start(when, offset, duration);
       return true;
@@ -412,10 +555,6 @@ export class SoundEngine {
     }
   }
 
-  /**
-   * Picks pitch (±8%) and gain (±15%) variation, never repeating the same
-   * variation bucket on consecutive plays of the same sound effect.
-   */
   private nextVariation(sfx: SoundEffect): { pitch: number; gain: number } {
     const count = VARIATION_PITCH_OFFSETS.length;
     const prev = this.lastVariation.get(sfx) ?? -1;
@@ -519,38 +658,32 @@ export class SoundEngine {
     const g = rawG * gainScale;
     switch (sfx) {
       case 'lightHit':
-        // Crisp high transient + short tight body thud
         this.playNoise(ctx, 'bandpass', 2200 * p, 780 * p, 0.042, 0.48 * g, 1.6);
         this.playTone(ctx, 'triangle', 215 * p, 82 * p, 0.068, 0.56 * g);
         break;
       case 'mediumHit':
-        // Snappy transient + fuller body thump + brief low-mid punch
         this.playNoise(ctx, 'bandpass', 2000 * p, 520 * p, 0.068, 0.62 * g, 1.2);
         this.playTone(ctx, 'triangle', 175 * p, 58 * p, 0.105, 0.66 * g);
         this.playTone(ctx, 'sine', 120 * p, 46 * p, 0.11, 0.5 * g);
         break;
       case 'heavyHit':
-        // Sharp crack transient + 120-220Hz phone-audible punch body + deep sub bass drop
         this.playNoise(ctx, 'lowpass', 2600 * p, 360 * p, 0.125, 0.78 * g, 0.9);
         this.playTone(ctx, 'triangle', 195 * p, 118 * p, 0.14, 0.68 * g);
         this.playTone(ctx, 'sawtooth', 148 * p, 42 * p, 0.165, 0.62 * g);
         this.playTone(ctx, 'sine', 98 * p, 34 * p, 0.2, 0.68 * g);
         break;
       case 'knockdown':
-        // Heavy layered crack + strong 120-200Hz body smash + long low boom
         this.playNoise(ctx, 'lowpass', 2200 * p, 240 * p, 0.17, 0.82 * g, 0.85);
         this.playTone(ctx, 'triangle', 180 * p, 105 * p, 0.2, 0.74 * g);
         this.playTone(ctx, 'sawtooth', 155 * p, 36 * p, 0.22, 0.66 * g);
         this.playTone(ctx, 'sine', 92 * p, 28 * p, 0.28, 0.74 * g);
         break;
       case 'block':
-        // Distinct woody/metallic guard clack (short, higher pitch, hollow)
         this.playNoise(ctx, 'highpass', 1800 * p, 1200 * p, 0.025, 0.35 * g, 2.2);
         this.playTone(ctx, 'triangle', 680 * p, 500 * p, 0.07, 0.52 * g);
         this.playTone(ctx, 'square', 1120 * p, 780 * p, 0.05, 0.22 * g);
         break;
       case 'whiff':
-        // Light airy whoosh — unmistakably distinct from hit & block
         this.playNoise(ctx, 'bandpass', 1450 * p, 360 * p, 0.072, 0.26 * g, 2.4);
         break;
       case 'jump':
@@ -565,7 +698,6 @@ export class SoundEngine {
         this.playTone(ctx, 'triangle', 520 * p, 980 * p, 0.12, 0.3 * g, 0.04);
         break;
       case 'ko':
-        // Massive KO impact + 120-220Hz phone-audible body + deep long slowmo rumble (~1.0s)
         this.playNoise(ctx, 'lowpass', 2000 * p, 180 * p, 0.28, 0.88 * g, 0.75);
         this.playTone(ctx, 'triangle', 190 * p, 115 * p, 0.28, 0.78 * g);
         this.playTone(ctx, 'sawtooth', 165 * p, 38 * p, 0.32, 0.68 * g);
@@ -585,21 +717,27 @@ export function playBattleAudio(
   prev: MatchState,
   next: MatchState,
   events?: readonly ImpactEvent[],
-  options?: { isCpuOpponent?: boolean },
+  options?: { isCpuOpponent?: boolean; rand?: () => number },
 ): void {
   if (!sound.isEnabled()) return;
 
   const impacts = events ?? deriveImpactEvents(prev, next);
-  const samplesReady = sound.hasSamples();
+  const sfxReady = sound.hasSamples();
+  const voiceReady = sound.hasVoiceSamples();
 
   let weaponBlockSamplePlayed = false;
-  if (samplesReady) {
-    const foleyEvents = deriveFoley(prev, next, impacts, sound.getFoleyState(), options);
+  if (sfxReady || voiceReady) {
+    const foleyEvents = deriveFoley(prev, next, impacts, sound.getFoleyState(), {
+      isCpuOpponent: options?.isCpuOpponent,
+      voiceEnabled: voiceReady,
+      rand: options?.rand,
+    });
     for (const fe of foleyEvents) {
+      const isVoice = fe.category === 'voice' && fe.voiceKind !== undefined;
       const priority: SamplePriority =
         fe.category === 'footstep'
           ? 'low'
-          : fe.category === 'hit' || fe.category === 'block'
+          : fe.category === 'hit' || fe.category === 'block' || fe.voiceKind === 'ko'
             ? 'high'
             : 'normal';
       const pan = fighterXToPan(next.fighters[fe.side].x);
@@ -609,6 +747,9 @@ export function playBattleAudio(
         rate: fe.rate,
         delay: fe.delay,
         priority,
+        ...(isVoice
+          ? { voiceSide: fe.side, voiceKind: fe.voiceKind, rateJitter: 0.02 }
+          : {}),
       });
       if (played && fe.category === 'block') {
         weaponBlockSamplePlayed = true;
@@ -646,10 +787,9 @@ export function playBattleAudio(
     const nF = next.fighters[idx];
 
     if (nF.action === 'special' && (pF.action !== 'special' || nF.attackSeq !== pF.attackSeq)) {
-      // Keep special cue synth, scaled to 40% when real foley samples are active
-      sound.play('special', samplesReady ? 0.4 : 1);
+      sound.play('special', sfxReady ? 0.4 : 1);
     } else if (
-      !samplesReady &&
+      !sfxReady &&
       !hitPlayed &&
       nF.attackSeq !== pF.attackSeq &&
       (nF.action === 'jab1' ||
@@ -661,7 +801,7 @@ export function playBattleAudio(
       sound.play('whiff');
     }
 
-    if (!samplesReady) {
+    if (!sfxReady) {
       if (nF.action === 'jump' && pF.action !== 'jump' && pF.y === 0) {
         sound.play('jump');
       } else if (pF.y > 0 && nF.y === 0) {

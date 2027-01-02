@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <title>QRCode Fighter</title>
+    <title>QRCode Fighter｜聲音 elevenlabs.io</title>
     <style>
       :root {
         --bg-deep: #070b14;
@@ -908,6 +908,20 @@
         color: var(--text-muted);
         text-align: center;
       }
+      .site-credit {
+        width: 100%;
+        max-width: 900px;
+        padding: 4px 12px 14px;
+        font-size: 11px;
+        line-height: 1.5;
+        color: var(--text-muted);
+        text-align: center;
+        overflow-wrap: anywhere;
+      }
+      .site-credit a {
+        color: var(--gold-bright);
+        text-decoration: underline;
+      }
 
       /* ===== Full-Bleed Mobile Battle: Portrait (<=768px) & Landscape (<=500px height) ===== */
       @media (orientation: portrait) and (max-width: 768px),
@@ -919,7 +933,8 @@
         body.in-battle header.topbar,
         body.in-battle #account-notice,
         body.in-battle #battle-setup-card,
-        body.in-battle .controls-hint {
+        body.in-battle .controls-hint,
+        body.in-battle #site-credit {
           display: none !important;
         }
         body.in-battle main.container {
@@ -1455,6 +1470,12 @@
         </div>
       </section>
     </main>
+
+    <footer id="site-credit" class="site-credit">
+      人物與部分武器聲音由
+      <a href="https://elevenlabs.io" target="_blank" rel="noopener noreferrer">elevenlabs.io</a>
+      產生，其餘音效為 CC0 素材
+    </footer>
 
     <script type="module" src="/src/client/main.ts"></script>
   </body>

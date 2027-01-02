@@ -3,3 +3,4 @@ dist/
 .env
 .audit/
 __pycache__/
+public/sfx/voice.*

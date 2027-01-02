@@ -1,3 +1,4 @@
+import { CHARACTERS } from '../gen/registry.ts';
 import type { CharacterId, MoveSlot } from '../gen/types.ts';
 import { ACTIONS, STAGE_MAX_X, getSpecial } from '../sim/index.ts';
 import type { ActionId, FighterState, MatchState, Side } from '../sim/index.ts';
@@ -11,6 +12,9 @@ export const WALK_FRAME_TICKS = 4;
 export const RUN_FRAME_TICKS = 3;
 export const LOCOMOTION_FRAME_COUNT = 8;
 export const FOOTSTEP_MIN_INTERVAL_TICKS = 9;
+export const ATTACK_VOICE_MIN_INTERVAL_TICKS = 40;
+export const HURT_VOICE_MIN_INTERVAL_TICKS = 24;
+export const SAME_CHAR_VOICE_RATE_P2 = 0.94;
 
 export type ShoeMaterial = 'metal' | 'leather' | 'cloth';
 
@@ -22,6 +26,25 @@ export const SHOE_MATERIAL: Readonly<Record<CharacterId, ShoeMaterial>> = {
   4: 'cloth', // moss
   5: 'leather', // tide
 };
+
+export type CharacterVoiceCode = 'forge' | 'chime' | 'ember' | 'volt' | 'moss' | 'tide';
+
+export type VoiceKind = 'attack' | 'shout' | 'hurt' | 'ko';
+
+export const VOICE_PRIORITY: Readonly<Record<VoiceKind, number>> = {
+  attack: 1,
+  shout: 2,
+  hurt: 3,
+  ko: 4,
+};
+
+export type VoiceSampleName =
+  | `attack_${CharacterVoiceCode}`
+  | `shout_${CharacterVoiceCode}`
+  | `hurt_${CharacterVoiceCode}`
+  | `ko_${CharacterVoiceCode}`
+  | `swing_${CharacterVoiceCode}`
+  | `hit_${CharacterVoiceCode}`;
 
 export type FoleySampleName =
   | 'step_metal'
@@ -47,9 +70,10 @@ export type FoleySampleName =
   | 'magic'
   | 'water'
   | 'leaves'
-  | 'bow';
+  | 'bow'
+  | VoiceSampleName;
 
-export type FoleyCategory = 'footstep' | 'movement' | 'swing' | 'hit' | 'block';
+export type FoleyCategory = 'footstep' | 'movement' | 'swing' | 'hit' | 'block' | 'voice';
 
 export type FoleyEvent = {
   name: FoleySampleName;
@@ -58,17 +82,26 @@ export type FoleyEvent = {
   delay?: number;
   rate?: number;
   category: FoleyCategory;
+  voiceKind?: VoiceKind;
 };
 
 export type FoleyState = {
   lastStepTick: [number, number];
   fallPlayed: [boolean, boolean];
+  lastAttackVoiceTick: [number, number];
+  lastHurtVoiceTick: [number, number];
+  koVoicePlayed: [boolean, boolean];
+  lastMultiHitVoiceKey: [string | null, string | null];
 };
 
 export function createFoleyState(): FoleyState {
   return {
     lastStepTick: [-1000, -1000],
     fallPlayed: [false, false],
+    lastAttackVoiceTick: [-1000, -1000],
+    lastHurtVoiceTick: [-1000, -1000],
+    koVoicePlayed: [false, false],
+    lastMultiHitVoiceKey: [null, null],
   };
 }
 
@@ -204,6 +237,10 @@ export const SPECIAL_FOLEY_TABLE: Readonly<
   ],
 };
 
+function getCharCode(characterId: CharacterId): CharacterVoiceCode {
+  return CHARACTERS[characterId].code as CharacterVoiceCode;
+}
+
 function isNormalAttackAction(action: ActionId): action is NormalAttackAction {
   return (
     action === 'jab1' ||
@@ -270,25 +307,87 @@ function resolveAttackerSwingCategory(f: FighterState): SwingSoundName | null {
   return null;
 }
 
+function isWeaponSwingSample(name: FoleySampleName): boolean {
+  return (
+    name === 'swing_sword' ||
+    name === 'swing_heavy' ||
+    name === 'swing_dagger' ||
+    name === 'swing_staff' ||
+    name === 'swing_anchor'
+  );
+}
+
+function pushSwingWithVoiceUpgrade(
+  out: FoleyEvent[],
+  name: FoleySampleName,
+  characterId: CharacterId,
+  side: Side,
+  baseGain: number,
+  voiceEnabled: boolean,
+): void {
+  if (!voiceEnabled) {
+    out.push({ name, side, gain: baseGain, category: 'swing' });
+    return;
+  }
+
+  // Ember bow -> exclusive swing_ember + CC0 bow at 0.45x
+  if (characterId === 2 && name === 'bow') {
+    out.push({ name: 'swing_ember', side, gain: 0.9, category: 'swing' });
+    out.push({ name: 'bow', side, gain: baseGain * 0.45, category: 'swing' });
+    return;
+  }
+
+  // Weapon swings (except ember's swing_staff bow-bash) -> exclusive swing_<id> + CC0 at 0.35x
+  if (isWeaponSwingSample(name) && !(characterId === 2 && name === 'swing_staff')) {
+    const code = getCharCode(characterId);
+    out.push({
+      name: `swing_${code}`,
+      side,
+      gain: 0.9,
+      ...(name === 'swing_heavy' ? { rate: 0.88 } : {}),
+      category: 'swing',
+    });
+    out.push({ name, side, gain: baseGain * 0.35, category: 'swing' });
+    return;
+  }
+
+  // swing_body, armor, magic, water, leaves, ember swing_staff -> unchanged CC0
+  out.push({ name, side, gain: baseGain, category: 'swing' });
+}
+
 export function fighterXToPan(x: number): number {
   const norm = x / STAGE_MAX_X - 0.5;
   return Math.max(-0.5, Math.min(0.5, norm));
 }
+
+export type DeriveFoleyOptions = {
+  isCpuOpponent?: boolean;
+  voiceEnabled?: boolean;
+  rand?: () => number;
+};
 
 export function deriveFoley(
   prev: MatchState,
   next: MatchState,
   impacts: readonly ImpactEvent[],
   state?: FoleyState,
-  options?: { isCpuOpponent?: boolean },
+  options?: DeriveFoleyOptions,
 ): FoleyEvent[] {
   const out: FoleyEvent[] = [];
   const isCpu = options?.isCpuOpponent ?? false;
+  const voiceEnabled = options?.voiceEnabled ?? false;
+  const rand = options?.rand ?? Math.random;
+  const sameChar = next.fighters[0].characterId === next.fighters[1].characterId;
+  const voiceRateFor = (side: Side): number | undefined =>
+    side === 1 && sameChar ? SAME_CHAR_VOICE_RATE_P2 : undefined;
+
+  const koVoiceSidesThisTick = new Set<Side>();
 
   for (const side of [0, 1] as const) {
     const pF = prev.fighters[side];
     const nF = next.fighters[side];
     const mat = SHOE_MATERIAL[nF.characterId];
+    const code = getCharCode(nF.characterId);
     const oppStepMul = side === 1 && isCpu ? 0.75 : 1;
 
     // Reset knockdown latch once fighter leaves fall/down/ko
@@ -366,7 +465,7 @@ export function deriveFoley(
       });
     }
 
-    // 4. Normal attack swings (skipped automatically if interrupted into hurt/fall/ko)
+    // 4. Normal attack swings + Attack voice (skipped automatically if interrupted into hurt/fall/ko)
     if (isNormalAttackAction(nF.action)) {
       const triggerTick = getNormalAttackTriggerTick(nF.action);
       const isNewAttackTick =
@@ -374,17 +473,55 @@ export function deriveFoley(
         pF.actionTick !== nF.actionTick ||
         pF.attackSeq !== nF.attackSeq;
       if (nF.actionTick === triggerTick && isNewAttackTick) {
-        out.push({
-          name: NORMAL_ATTACK_SWING[nF.characterId][nF.action],
+        pushSwingWithVoiceUpgrade(
+          out,
+          NORMAL_ATTACK_SWING[nF.characterId][nF.action],
+          nF.characterId,
           side,
-          gain: 0.9,
-          category: 'swing',
-        });
+          0.9,
+          voiceEnabled,
+        );
+
+        if (voiceEnabled) {
+          const lastAtkVoice = state ? state.lastAttackVoiceTick[side] : -1000;
+          if (next.tick - lastAtkVoice >= ATTACK_VOICE_MIN_INTERVAL_TICKS) {
+            const prob =
+              nF.action === 'jab3' || nF.action === 'runAttack' || nF.action === 'airAttack'
+                ? 0.7
+                : 0.25;
+            if (rand() < prob) {
+              if (state) state.lastAttackVoiceTick[side] = next.tick;
+              const rate = voiceRateFor(side);
+              out.push({
+                name: `attack_${code}`,
+                side,
+                gain: 0.8,
+                ...(rate !== undefined ? { rate } : {}),
+                category: 'voice',
+                voiceKind: 'attack',
+              });
+            }
+          }
+        }
       }
     }
 
-    // 5. Special attack swings / elemental sounds
+    // 5. Special shout voice (first tick of entering special, 100%) + Special swings/elemental sounds
     if (nF.action === 'special' && nF.specialSlot !== null) {
+      const enteredSpecial =
+        nF.actionTick === 0 && (pF.action !== 'special' || pF.attackSeq !== nF.attackSeq);
+      if (voiceEnabled && enteredSpecial) {
+        const rate = voiceRateFor(side);
+        out.push({
+          name: `shout_${code}`,
+          side,
+          gain: 1,
+          ...(rate !== undefined ? { rate } : {}),
+          category: 'voice',
+          voiceKind: 'shout',
+        });
+      }
+
       const entry = SPECIAL_FOLEY_TABLE[nF.characterId][nF.specialSlot];
       const triggerTicks = getSpecialTriggerTicks(nF, nF.specialSlot, entry);
       const isNewSpecialTick =
@@ -393,18 +530,41 @@ export function deriveFoley(
         pF.attackSeq !== nF.attackSeq;
       if (isNewSpecialTick && triggerTicks.includes(nF.actionTick)) {
         for (const s of entry.sounds) {
-          out.push({
-            name: s.name,
+          pushSwingWithVoiceUpgrade(
+            out,
+            s.name,
+            nF.characterId,
             side,
-            gain: s.gain ?? 0.9,
-            category: 'swing',
-          });
+            s.gain ?? 0.9,
+            voiceEnabled,
+          );
         }
       }
     }
+
+    // 6. KO voice (HP reaches 0; timeout does NOT play KO voice; double KO plays both)
+    if (
+      voiceEnabled &&
+      next.endReason !== 'timeout' &&
+      nF.hp <= 0 &&
+      (pF.hp > 0 || (state && !state.koVoicePlayed[side]))
+    ) {
+      if (state) state.koVoicePlayed[side] = true;
+      koVoiceSidesThisTick.add(side);
+      const rate = voiceRateFor(side);
+      out.push({
+        name: `ko_${code}`,
+        side,
+        gain: 1,
+        delay: 0.06,
+        ...(rate !== undefined ? { rate } : {}),
+        category: 'voice',
+        voiceKind: 'ko',
+      });
+    }
   }
 
-  // 6. Hit & Block layers (layered on top of synth hits/blocks)
+  // 7. Hit & Block layers + Hurt voice
   for (const ev of impacts) {
     const pA = prev.fighters[ev.attacker];
     const nA = next.fighters[ev.attacker];
@@ -446,16 +606,79 @@ export function deriveFoley(
             ? 0.9
             : 1.0;
 
+    // Weapon hit layer (with exclusive hit_<attacker> when voice pack is active)
     if (ev.source === 'melee') {
-      if (swing === 'swing_sword' || swing === 'swing_heavy' || swing === 'swing_dagger') {
-        out.push({ name: 'hit_blade', side: ev.victim, gain: hitGain, category: 'hit' });
-      } else if (swing === 'swing_staff') {
-        out.push({ name: 'hit_wood', side: ev.victim, gain: hitGain, category: 'hit' });
-      } else if (swing === 'swing_anchor') {
-        out.push({ name: 'hit_anchor', side: ev.victim, gain: hitGain, category: 'hit' });
+      const cc0Hit: FoleySampleName | null =
+        swing === 'swing_sword' || swing === 'swing_heavy' || swing === 'swing_dagger'
+          ? 'hit_blade'
+          : swing === 'swing_staff'
+            ? 'hit_wood'
+            : swing === 'swing_anchor'
+              ? 'hit_anchor'
+              : null;
+
+      if (cc0Hit) {
+        // Ember only uses hit_ember on arrow projectile hits, NOT melee swing_staff
+        if (voiceEnabled && pA.characterId !== 2) {
+          out.push({
+            name: `hit_${getCharCode(pA.characterId)}`,
+            side: ev.victim,
+            gain: hitGain,
+            category: 'hit',
+          });
+          out.push({ name: cc0Hit, side: ev.victim, gain: hitGain * 0.45, category: 'hit' });
+        } else {
+          out.push({ name: cc0Hit, side: ev.victim, gain: hitGain, category: 'hit' });
+        }
       }
     } else if (ev.source === 'projectile' && pA.characterId === 2) {
-      out.push({ name: 'hit_blade', side: ev.victim, gain: 0.7, category: 'hit' });
+      if (voiceEnabled) {
+        out.push({ name: 'hit_ember', side: ev.victim, gain: 0.7, category: 'hit' });
+        out.push({ name: 'hit_blade', side: ev.victim, gain: 0.7 * 0.45, category: 'hit' });
+      } else {
+        out.push({ name: 'hit_blade', side: ev.victim, gain: 0.7, category: 'hit' });
+      }
+    }
+
+    // Hurt voice (skipped on shield, KO, or when KO voice fired this tick)
+    if (
+      voiceEnabled &&
+      !ev.shielded &&
+      ev.level !== 'ko' &&
+      !koVoiceSidesThisTick.has(ev.victim) &&
+      next.fighters[ev.victim].hp > 0
+    ) {
+      const multiKey = ev.multiHit ? `${ev.attacker}:${nA.attackSeq}` : null;
+      const multiBlocked =
+        multiKey !== null && state !== undefined && state.lastMultiHitVoiceKey[ev.victim] === multiKey;
+      const intervalBlocked =
+        ev.level !== 'knockdown' &&
+        state !== undefined &&
+        next.tick - state.lastHurtVoiceTick[ev.victim] < HURT_VOICE_MIN_INTERVAL_TICKS;
+
+      if (!multiBlocked && !intervalBlocked) {
+        const prob =
+          ev.level === 'light' ? 0.35 : ev.level === 'medium' ? 0.65 : 1.0;
+        if (prob >= 1 || rand() < prob) {
+          if (state) {
+            state.lastHurtVoiceTick[ev.victim] = next.tick;
+            if (multiKey !== null) {
+              state.lastMultiHitVoiceKey[ev.victim] = multiKey;
+            }
+          }
+          const victimCode = getCharCode(next.fighters[ev.victim].characterId);
+          const rate = voiceRateFor(ev.victim);
+          out.push({
+            name: `hurt_${victimCode}`,
+            side: ev.victim,
+            gain: 0.9,
+            delay: 0.04,
+            ...(rate !== undefined ? { rate } : {}),
+            category: 'voice',
+            voiceKind: 'hurt',
+          });
+        }
+      }
     }
   }
 
