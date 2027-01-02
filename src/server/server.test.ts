@@ -676,14 +676,17 @@ describe('Real HTTP/TCP socket crash hardening', () => {
     }
   });
 
-  it('serves /sprites/*.webp and /stage/*.webp with Content-Type: image/webp', async () => {
+  it('serves /sprites/*.webp, /stage/*.webp (image/webp) and /sfx/*.flac (audio/flac)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'qrf-webp-test-'));
     try {
       mkdirSync(join(dir, 'sprites'), { recursive: true });
       mkdirSync(join(dir, 'stage'), { recursive: true });
+      mkdirSync(join(dir, 'sfx'), { recursive: true });
       const dummyWebp = Buffer.from('RIFF\x1a\x00\x00\x00WEBPVP8L', 'binary');
+      const dummyFlac = Buffer.from('fLaC\x00\x00\x00\x22', 'binary');
       writeFileSync(join(dir, 'sprites/forge.webp'), dummyWebp);
       writeFileSync(join(dir, 'stage/sky.webp'), dummyWebp);
+      writeFileSync(join(dir, 'sfx/sfx.flac'), dummyFlac);
 
       const handle = createRequestHandler({
         store: new MemoryStore(),
@@ -711,6 +714,16 @@ describe('Real HTTP/TCP socket crash hardening', () => {
       expect(stageRes.status).toBe(200);
       expect(stageRes.headers['Content-Type']).toBe('image/webp');
       expect(stageRes.body.equals(dummyWebp)).toBe(true);
+
+      const flacRes = await handle({
+        method: 'GET',
+        url: '/sfx/sfx.flac',
+        headers: {},
+        rawBody: Buffer.alloc(0),
+      });
+      expect(flacRes.status).toBe(200);
+      expect(flacRes.headers['Content-Type']).toBe('audio/flac');
+      expect(flacRes.body.equals(dummyFlac)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -71,6 +71,6 @@ GEN_SECRET="s" npm run gen -- "任意文字" --level 15  # M0 CLI
 
 ## 授權
 
-程式碼、角色圖與音效以 [MIT](LICENSE) 授權釋出。
+程式碼與角色圖以 [MIT](LICENSE) 授權釋出；音效檔混自 CC0 素材，來源見 `tools/sfx/README.md`。
 
 想做這個遊戲的起點是 [html5-lf2](https://github.com/s911415/html5-lf2)，但本專案是重新撰寫的，沒有使用它的程式碼，也沒有使用《小朋友齊打交 2》的角色、圖片或音效。

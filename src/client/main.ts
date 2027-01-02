@@ -489,6 +489,9 @@ async function main(): Promise<void> {
   }
 
   sound.setEnabled(feedbackSettings.sfx ?? true);
+  if (feedbackSettings.sfx ?? true) {
+    void sound.preloadSamples();
+  }
   optSfx.checked = feedbackSettings.sfx ?? true;
   optBlood.checked = feedbackSettings.bloodFx ?? true;
   optShake.checked = feedbackSettings.screenShake;
@@ -1028,6 +1031,7 @@ async function main(): Promise<void> {
     fpsMonitor.reset();
     syncCanvasResolution();
     hitFx = createHitFxState();
+    sound.resetBattleFoley();
     sound.unlock();
     sound.play('matchStart');
     matchState = createMatch({
@@ -1511,7 +1515,9 @@ async function main(): Promise<void> {
           }
 
           recordHitFx(hitFx, prevState, matchState, effSettings, events);
-          playBattleAudio(sound, prevState, matchState, events);
+          playBattleAudio(sound, prevState, matchState, events, {
+            isCpuOpponent: activeMode === 'cpu',
+          });
 
           if (matchState.winner !== null) {
             renderPendingSettlementBanner();
