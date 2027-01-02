@@ -314,7 +314,15 @@ export function createRequestHandler(
         if (rawCpuSkillSupported !== undefined && typeof rawCpuSkillSupported !== 'boolean') {
           throw new HttpError(400, 'invalid_cpu_skill_flag');
         }
+        const rawSingleSpecialSupported = body?.singleSpecialSupported;
+        if (
+          rawSingleSpecialSupported !== undefined &&
+          typeof rawSingleSpecialSupported !== 'boolean'
+        ) {
+          throw new HttpError(400, 'invalid_single_special_flag');
+        }
         const useCpuSkill = rawCpuSkillSupported === true;
+        const singleSpecial = rawSingleSpecialSupported === true;
 
         const matchId = `m_${randomBytes(12).toString('hex')}`;
         const seed = (randomBytes(4).readUInt32BE(0) >>> 0) || 1;
@@ -344,6 +352,7 @@ export function createRequestHandler(
           cpuLevel,
           useCpuSkill,
           ranked: useCpuSkill && !isChallenge,
+          singleSpecial,
           nowMs: now(),
         });
 
@@ -352,6 +361,7 @@ export function createRequestHandler(
           seed: rec.seed,
           fighters: rec.fighters,
           ...(rec.cpuSkill !== undefined ? { cpuSkill: rec.cpuSkill } : {}),
+          ...(rec.singleSpecial ? { singleSpecial: true } : {}),
         });
       }
 
@@ -386,9 +396,13 @@ export function createRequestHandler(
           throw new HttpError(410, 'match_expired');
         }
 
-        // Authoritative server replay using identical sim + CPU AI (legacy records default to MAX_CPU_SKILL=10)
+        // Authoritative server replay using identical sim + CPU AI (legacy records default to MAX_CPU_SKILL=10, singleSpecial=false)
         const matchCpuSkill = rec.cpuSkill ?? MAX_CPU_SKILL;
-        let state = createMatch({ fighters: rec.fighters, seed: rec.seed });
+        let state = createMatch({
+          fighters: rec.fighters,
+          seed: rec.seed,
+          singleSpecial: rec.singleSpecial ?? false,
+        });
         for (let i = 0; i < inputs.length && state.winner === null; i += 1) {
           const inB = cpuInput(state, 1, matchCpuSkill);
           state = step(state, [inputs[i]!, inB]);

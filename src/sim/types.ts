@@ -159,6 +159,8 @@ export type FighterState = {
   healUses: [number, number, number];
   shieldTicks: number;
   shieldReduce: number;
+  /** Set only when MatchConfig.singleSpecial is true (omitted in legacy mode for hash parity). */
+  signatureIdx?: 0 | 1 | 2;
 };
 
 export type MatchWinner = Side | 'draw' | null;
@@ -172,6 +174,8 @@ export type MatchState = {
   traps: TrapState[];
   winner: MatchWinner;
   endReason: EndReason;
+  /** Set only when MatchConfig.singleSpecial is true (omitted in legacy mode for hash parity). */
+  singleSpecial?: boolean;
 };
 
 export type MatchFighterConfig = {
@@ -182,4 +186,5 @@ export type MatchFighterConfig = {
 export type MatchConfig = {
   fighters: [MatchFighterConfig, MatchFighterConfig];
   seed?: number;
+  singleSpecial?: boolean;
 };

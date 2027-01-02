@@ -185,7 +185,11 @@ describe('M4 HTTP API & replay settlement', () => {
     });
 
     // 3) Real complete match replay
-    let state = createMatch({ fighters: started.fighters, seed: started.seed });
+    let state = createMatch({
+      fighters: started.fighters,
+      seed: started.seed,
+      singleSpecial: started.singleSpecial,
+    });
     const inputs: Input[] = [];
     while (state.winner === null && state.tick < MAX_TICKS) {
       const inA = cpuInput(state, 0);
@@ -346,7 +350,11 @@ describe('M4 HTTP API & replay settlement', () => {
     expect(started.fighters[1].fighter.characterId).toBe(scanA.fighter.characterId);
     expect(started.fighters[1].fighter.base).toEqual(scanA.fighter.base);
 
-    let simState = createMatch({ fighters: started.fighters, seed: started.seed });
+    let simState = createMatch({
+      fighters: started.fighters,
+      seed: started.seed,
+      singleSpecial: started.singleSpecial,
+    });
     const inputs: Input[] = [];
     while (simState.winner === null && inputs.length < MAX_TICKS) {
       const myIn = 0;
@@ -797,5 +805,66 @@ describe('Real HTTP/TCP socket crash hardening', () => {
     };
     expect(settled.outcome).toBe('win');
     expect(settled.cpuSkill).toEqual({ old: 0, new: 1 });
+
+    // 4. singleSpecialSupported validation & single-special replay
+    const badSs = await handle({
+      method: 'POST',
+      url: '/api/matches',
+      headers: auth,
+      rawBody: Buffer.from(
+        JSON.stringify({ fighterId: fighter.id, mode: 'free', singleSpecialSupported: 1 }),
+      ),
+    });
+    expect(badSs.status).toBe(400);
+    expect(JSON.parse(badSs.body.toString('utf8'))).toEqual({
+      error: 'invalid_single_special_flag',
+    });
+
+    const ssMatch = await handle({
+      method: 'POST',
+      url: '/api/matches',
+      headers: auth,
+      rawBody: Buffer.from(
+        JSON.stringify({
+          fighterId: fighter.id,
+          mode: 'free',
+          cpuSkillSupported: true,
+          singleSpecialSupported: true,
+        }),
+      ),
+    });
+    expect(ssMatch.status).toBe(201);
+    const ssBody = JSON.parse(ssMatch.body.toString('utf8')) as {
+      matchId: string;
+      seed: number;
+      fighters: [Parameters<typeof createMatch>[0]['fighters'][0], Parameters<typeof createMatch>[0]['fighters'][1]];
+      cpuSkill: number;
+      singleSpecial?: boolean;
+    };
+    expect(ssBody.singleSpecial).toBe(true);
+    expect(ssBody.cpuSkill).toBe(1);
+
+    let ssState = createMatch({
+      fighters: ssBody.fighters,
+      seed: ssBody.seed,
+      singleSpecial: true,
+    });
+    const ssInputs: Input[] = [];
+    while (ssState.winner === null && ssState.tick < MAX_TICKS) {
+      const inA = cpuInput(ssState, 0, 9);
+      const inB = cpuInput(ssState, 1, ssBody.cpuSkill);
+      ssInputs.push(inA);
+      ssState = step(ssState, [inA, inB]);
+    }
+    expect(ssState.winner).not.toBeNull();
+    clock += Math.ceil((ssState.tick / TICKS_PER_SECOND) * 1000) + 1000;
+
+    const ssSettle = await handle({
+      method: 'POST',
+      url: `/api/matches/${ssBody.matchId}/result`,
+      headers: auth,
+      rawBody: Buffer.from(JSON.stringify({ inputs: ssInputs })),
+    });
+    expect(ssSettle.status).toBe(200);
   });
 });

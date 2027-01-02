@@ -330,6 +330,7 @@ export class FirestoreStore implements Store {
     cpuLevel?: number;
     useCpuSkill?: boolean;
     ranked?: boolean;
+    singleSpecial?: boolean;
     nowMs: number;
   }): Promise<MatchRecord> {
     const playerRef = this.playerRef(params.playerId);
@@ -400,6 +401,7 @@ export class FirestoreStore implements Store {
               ranked: params.ranked ?? true,
             }
           : {}),
+        ...(params.singleSpecial ? { singleSpecial: true } : {}),
       };
       activeMatches.push({ matchId: params.matchId, expiresAt });
       for (const evictedId of evictedIds) {

@@ -7,11 +7,12 @@ export const LAYER_PAD_TOP = 60;
 export const LAYER_PAD_BOTTOM = 60;
 export const LAYER_SPAN_W = STAGE_LOGICAL_W + LAYER_PAD_X * 2; // 1120
 
+export const MAX_BACKING_PIXELS = 2_200_000;
+
 export const PARALLAX_FACTORS = {
   sky: 0.25,
   near: 0.85,
   ground: 1.0,
-  foreground: 1.15,
 } as const;
 
 export type StageRenderContext = {
@@ -25,12 +26,19 @@ export type StageRenderContext = {
   crowdJumpMs: number;
   /** Remaining ms of spectator KO cheer (~1500ms) after KO */
   crowdCheerMs: number;
+  /** Current logical viewport height (450 on 16:9 desktop, taller on portrait mobile) */
+  logicalH?: number;
 };
 
 export type CanvasResolution = {
   width: number;
   height: number;
   scale: number;
+};
+
+export type ViewportCanvasResolution = CanvasResolution & {
+  logicalW: number;
+  logicalH: number;
 };
 
 /**
@@ -53,6 +61,54 @@ export function computeCanvasResolution(
   );
   const height = Math.round((width * STAGE_LOGICAL_H) / STAGE_LOGICAL_W);
   return { width, height, scale: width / STAGE_LOGICAL_W };
+}
+
+/**
+ * Computes backing store and variable logical height (logicalW=800, logicalH=800*cssH/cssW)
+ * capped at DPR<=2 and total pixels <= 2.2M (drops to scale=1 when degraded).
+ */
+export function computeViewportCanvasResolution(
+  cssWidth: number,
+  cssHeight: number,
+  dpr: number,
+  degraded: boolean,
+): ViewportCanvasResolution {
+  const safeCssW = Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : STAGE_LOGICAL_W;
+  const safeCssH =
+    Number.isFinite(cssHeight) && cssHeight > 0
+      ? cssHeight
+      : (safeCssW * STAGE_LOGICAL_H) / STAGE_LOGICAL_W;
+
+  const logicalW = STAGE_LOGICAL_W;
+  const logicalH = Math.max(300, Math.min(2000, Math.round((logicalW * safeCssH) / safeCssW)));
+
+  if (degraded) {
+    return {
+      width: logicalW,
+      height: logicalH,
+      scale: 1,
+      logicalW,
+      logicalH,
+    };
+  }
+
+  const safeDpr = Math.min(2, Math.max(1, Number.isFinite(dpr) && dpr > 0 ? dpr : 1));
+  let width = Math.max(logicalW, Math.min(1600, Math.round(safeCssW * safeDpr)));
+  let height = Math.max(1, Math.round((width * logicalH) / logicalW));
+
+  if (width * height > MAX_BACKING_PIXELS) {
+    const ratio = Math.sqrt(MAX_BACKING_PIXELS / (width * height));
+    width = Math.max(logicalW, Math.floor(width * ratio));
+    height = Math.max(1, Math.round((width * logicalH) / logicalW));
+  }
+
+  return {
+    width,
+    height,
+    scale: width / logicalW,
+    logicalW,
+    logicalH,
+  };
 }
 
 /**
@@ -98,12 +154,6 @@ export const AUTO_DEGRADE_THRESHOLD_MS = 22;
 export const AUTO_DEGRADE_SUSTAIN_MS = 2000;
 export const BACKGROUND_SPIKE_MS = 120;
 
-/**
- * Tracks real frame intervals to automatically step HiDPI down to 800x450
- * when average frame interval exceeds 22ms continuously for ~2 seconds.
- * Long spikes from background tabs (> 120ms) are ignored. Once degraded,
- * stays degraded for the remainder of the match until reset().
- */
 export class FrameRateMonitor {
   private degraded = false;
   private slowElapsedMs = 0;
@@ -121,14 +171,12 @@ export class FrameRateMonitor {
     this.windowFrames = 0;
   }
 
-  /** Call when tab becomes hidden/resumed so background pauses never trigger degrade. */
   onVisibilityBreak(): void {
     this.slowElapsedMs = 0;
     this.windowSumMs = 0;
     this.windowFrames = 0;
   }
 
-  /** Records a frame interval in ms. Returns true on the exact frame it transitions to degraded. */
   recordFrame(dtMs: number): boolean {
     if (this.degraded) return false;
     if (!Number.isFinite(dtMs) || dtMs <= 0 || dtMs > BACKGROUND_SPIKE_MS) {
@@ -157,14 +205,13 @@ export class FrameRateMonitor {
 }
 
 // ---------------------------------------------------------------------------
-// Realistic stage image layers & lightweight ambient FX sprites
+// Full-bleed rain-night stage image layers & data-driven ambient FX
 // ---------------------------------------------------------------------------
 
-// Logical placement rectangles (all width = 1120, x = -160)
-const SKY_DEST = { x: -LAYER_PAD_X, y: -34, w: LAYER_SPAN_W, h: 264 } as const;
-const NEAR_DEST = { x: -LAYER_PAD_X, y: -34, w: LAYER_SPAN_W, h: 268 } as const; // bottom = 234 (overlaps ground at 228)
-const GROUND_DEST = { x: -LAYER_PAD_X, y: 228, w: LAYER_SPAN_W, h: 250 } as const;
-const FG_DEST = { x: -LAYER_PAD_X, y: 424, w: LAYER_SPAN_W, h: 52 } as const;
+// World-space placement rectangles (all x = -160, w = 1120)
+export const SKY_DEST = { x: -LAYER_PAD_X, y: -760, w: LAYER_SPAN_W, h: 1000 } as const; // -760..240
+export const NEAR_DEST = { x: -LAYER_PAD_X, y: -700, w: LAYER_SPAN_W, h: 934 } as const; // -700..234
+export const GROUND_DEST = { x: -LAYER_PAD_X, y: 228, w: LAYER_SPAN_W, h: 922 } as const; // 228..1150
 
 // Crowd atlas: 8 spectators x 2 poses (row 0 = stand, row 1 = cheer), 112x184 per cell, foot at (56, 176)
 const CROWD_SRC_W = 112;
@@ -179,35 +226,31 @@ const CROWD_FOOT_DRAW_Y = CROWD_FOOT_SRC_Y * CROWD_SCALE; // 88 logical px
 
 export type StageBitmap = ImageBitmap | HTMLCanvasElement;
 
-const STAGE_KEYS = ['sky', 'near', 'ground', 'foreground', 'crowd'] as const;
+const STAGE_KEYS = ['sky', 'near', 'ground', 'crowd'] as const;
 type StageKey = (typeof STAGE_KEYS)[number];
 
 const STAGE_URLS: Readonly<Record<StageKey, string>> = {
   sky: './stage/sky.webp',
   near: './stage/near.webp',
   ground: './stage/ground.webp',
-  foreground: './stage/foreground.webp',
   crowd: './stage/crowd.webp',
 };
 
 export type StageAssets = Record<StageKey, StageBitmap | null>;
 
-type AmbientFxSprites = {
-  steamPuff: HTMLCanvasElement;
-  emberDot: HTMLCanvasElement;
-  lampGlow: HTMLCanvasElement;
-};
+type NeonGlowColor = 'cyan' | 'amber' | 'red' | 'pink' | 'green';
+
+type NeonGlowSpriteSet = Record<NeonGlowColor, HTMLCanvasElement>;
 
 let stageAssets: StageAssets = {
   sky: null,
   near: null,
   ground: null,
-  foreground: null,
   crowd: null,
 };
 const stageInFlight: Partial<Record<StageKey, Promise<StageBitmap | null>>> = {};
 let stageAutoLoadTriggered = false;
-let fxSprites: AmbientFxSprites | null = null;
+let neonGlowSprites: NeonGlowSpriteSet | null = null;
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -247,15 +290,11 @@ async function decodeStageImage(src: string): Promise<StageBitmap | null> {
 type StageImageDecoder = (src: string) => Promise<StageBitmap | null>;
 let stageImageDecoder: StageImageDecoder = decodeStageImage;
 
-/**
- * Test hook to reset stage asset cache and optionally inject a custom decoder.
- */
 export function resetStageAssetsForTest(decoder?: StageImageDecoder): void {
   stageAssets = {
     sky: null,
     near: null,
     ground: null,
-    foreground: null,
     crowd: null,
   };
   for (const key of STAGE_KEYS) {
@@ -265,12 +304,6 @@ export function resetStageAssetsForTest(decoder?: StageImageDecoder): void {
   stageImageDecoder = decoder ?? decodeStageImage;
 }
 
-/**
- * Loads and pre-decodes the 5 realistic stage textures (single 2x copy; no duplicate 1x cache).
- * - Already-loaded layers are reused without reloading.
- * - Any layer that previously failed (null) is retried on the next call (e.g., next match).
- * - Concurrent calls share in-flight promises per layer.
- */
 export function loadStageAssets(): Promise<StageAssets> {
   stageAutoLoadTriggered = true;
   const tasks = STAGE_KEYS.map((key) => {
@@ -301,9 +334,6 @@ export function loadStageAssets(): Promise<StageAssets> {
   return Promise.all(tasks).then(() => stageAssets);
 }
 
-/**
- * Waits for stage assets before starting a match, bounded by timeoutMs (default 3000ms).
- */
 export async function waitForStageAssets(timeoutMs = 3000): Promise<void> {
   const load = loadStageAssets();
   if (timeoutMs <= 0) return;
@@ -320,110 +350,111 @@ export async function waitForStageAssets(timeoutMs = 3000): Promise<void> {
   }
 }
 
-function createSmallSprite(
-  size: number,
-  draw: (ctx: CanvasRenderingContext2D, size: number) => void,
-): HTMLCanvasElement {
+function createRadialGlowSprite(rgbaCore: string, rgbaMid: string, rgbaEdge: string): HTMLCanvasElement {
+  const size = 96;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
-  if (ctx) draw(ctx, size);
+  if (ctx) {
+    const r = size / 2;
+    const grad = ctx.createRadialGradient(r, r, 4, r, r, r);
+    grad.addColorStop(0, rgbaCore);
+    grad.addColorStop(0.45, rgbaMid);
+    grad.addColorStop(1, rgbaEdge);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
   return canvas;
 }
 
-function ensureAmbientFxSprites(): AmbientFxSprites | null {
+function ensureNeonGlowSprites(): NeonGlowSpriteSet | null {
   if (typeof document === 'undefined') return null;
-  if (fxSprites) return fxSprites;
-
-  const steamPuff = createSmallSprite(48, (ctx, size) => {
-    const r = size / 2;
-    const grad = ctx.createRadialGradient(r, r, 2, r, r, r);
-    grad.addColorStop(0, 'rgba(240, 236, 228, 0.52)');
-    grad.addColorStop(0.5, 'rgba(226, 224, 218, 0.22)');
-    grad.addColorStop(1, 'rgba(226, 224, 218, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-  });
-
-  const emberDot = createSmallSprite(16, (ctx, size) => {
-    const r = size / 2;
-    const grad = ctx.createRadialGradient(r, r, 0.5, r, r, r);
-    grad.addColorStop(0, 'rgba(255, 240, 190, 0.95)');
-    grad.addColorStop(0.35, 'rgba(255, 160, 64, 0.72)');
-    grad.addColorStop(1, 'rgba(255, 110, 32, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-  });
-
-  const lampGlow = createSmallSprite(96, (ctx, size) => {
-    const r = size / 2;
-    const grad = ctx.createRadialGradient(r, r, 4, r, r, r);
-    grad.addColorStop(0, 'rgba(255, 196, 112, 0.55)');
-    grad.addColorStop(0.45, 'rgba(255, 158, 72, 0.22)');
-    grad.addColorStop(1, 'rgba(255, 140, 56, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-  });
-
-  fxSprites = { steamPuff, emberDot, lampGlow };
-  return fxSprites;
+  if (neonGlowSprites) return neonGlowSprites;
+  neonGlowSprites = {
+    cyan: createRadialGlowSprite(
+      'rgba(56, 189, 248, 0.44)',
+      'rgba(14, 165, 233, 0.16)',
+      'rgba(14, 165, 233, 0)',
+    ),
+    amber: createRadialGlowSprite(
+      'rgba(251, 191, 36, 0.42)',
+      'rgba(245, 158, 11, 0.15)',
+      'rgba(245, 158, 11, 0)',
+    ),
+    red: createRadialGlowSprite(
+      'rgba(248, 113, 113, 0.42)',
+      'rgba(220, 38, 38, 0.15)',
+      'rgba(220, 38, 38, 0)',
+    ),
+    pink: createRadialGlowSprite(
+      'rgba(244, 114, 182, 0.42)',
+      'rgba(219, 39, 119, 0.15)',
+      'rgba(219, 39, 119, 0)',
+    ),
+    green: createRadialGlowSprite(
+      'rgba(74, 222, 128, 0.42)',
+      'rgba(22, 163, 74, 0.15)',
+      'rgba(22, 163, 74, 0)',
+    ),
+  };
+  return neonGlowSprites;
 }
 
 // ---------------------------------------------------------------------------
-// Dynamic lightweight ambient overlays (crowd, steam, embers, breathing glow)
+// Data-driven positions (spectators, neon signs, rain & ripples)
 // ---------------------------------------------------------------------------
 
-// 16 spectators in natural 2-4 person clusters across two depth rows (feet on y=229..233, within [-160, 960])
-const SPECTATOR_LAYOUT: readonly { x: number; y: number; type: number; phase: number }[] = [
-  // Left overscan cluster
+export const SPECTATOR_LAYOUT: readonly { x: number; y: number; type: number; phase: number }[] = [
   { x: -78, y: 230, type: 0, phase: 0.4 },
   { x: -50, y: 232, type: 1, phase: 1.5 },
-  // Near left alley gap
   { x: 14, y: 230, type: 6, phase: 0.7 },
   { x: 35, y: 232, type: 5, phase: 2.1 },
-  // Between stall 1 & stall 2 (cluster of 3)
   { x: 174, y: 229, type: 3, phase: 1.0 },
   { x: 196, y: 232, type: 2, phase: 2.4 },
   { x: 217, y: 230, type: 4, phase: 0.3 },
-  // Between stall 2 & stall 3 (cluster of 3)
   { x: 348, y: 230, type: 1, phase: 1.8 },
   { x: 370, y: 232, type: 0, phase: 0.6 },
   { x: 392, y: 229, type: 7, phase: 2.7 },
-  // Between stall 3 & stall 4 (cluster of 3)
   { x: 536, y: 229, type: 4, phase: 1.3 },
   { x: 558, y: 232, type: 5, phase: 2.9 },
   { x: 579, y: 231, type: 6, phase: 0.9 },
-  // Right of stall 4 (cluster of 2)
   { x: 734, y: 230, type: 2, phase: 1.6 },
   { x: 758, y: 232, type: 3, phase: 0.2 },
-  // Right overscan
   { x: 892, y: 231, type: 7, phase: 2.2 },
 ];
 
-const STEAM_PLUMES = [
-  { x: 90, baseY: 192, baseAlpha: 0.36, height: 62, seed: 0 },
-  { x: 256, baseY: 190, baseAlpha: 0.34, height: 58, seed: 1.7 },
-  { x: 438, baseY: 192, baseAlpha: 0.28, height: 50, seed: 3.1 },
-] as const;
+export type NeonSignGlowDef = {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly color: NeonGlowColor;
+  readonly freqHz: number;
+  readonly phase: number;
+};
 
-const EMBER_SEEDS = [
-  { x: 82, baseY: 202, rise: 78, speed: 0.16, drift: 9, size: 7, phase: 0.1 },
-  { x: 102, baseY: 198, rise: 70, speed: 0.13, drift: 7, size: 6, phase: 0.55 },
-  { x: 244, baseY: 200, rise: 74, speed: 0.15, drift: 8, size: 6.5, phase: 0.28 },
-  { x: 268, baseY: 196, rise: 68, speed: 0.12, drift: 10, size: 5.5, phase: 0.72 },
-  { x: 428, baseY: 200, rise: 66, speed: 0.14, drift: 8, size: 6, phase: 0.42 },
-  { x: 448, baseY: 198, rise: 72, speed: 0.11, drift: 7, size: 5.5, phase: 0.86 },
-  { x: 158, baseY: 206, rise: 82, speed: 0.1, drift: 11, size: 5, phase: 0.64 },
-  { x: 332, baseY: 204, rise: 76, speed: 0.12, drift: 9, size: 5.5, phase: 0.19 },
-] as const;
+/** Data-driven neon signs & streetlight halos in near-layer world coordinates (< 1Hz breathing). */
+export const NEON_GLOW_LAYOUT: readonly NeonSignGlowDef[] = [
+  // Neon signs: 茶行, 小吃店, 熱炒, 大旅社, 麵
+  { x: -29, y: -106, w: 43, h: 82, color: 'cyan', freqHz: 0.31, phase: 0.0 },
+  { x: 317, y: -105, w: 40, h: 115, color: 'amber', freqHz: 0.26, phase: 1.4 },
+  { x: 447, y: -149, w: 55, h: 106, color: 'red', freqHz: 0.34, phase: 2.7 },
+  { x: 636, y: -164, w: 45, h: 126, color: 'pink', freqHz: 0.29, phase: 4.0 },
+  { x: 824, y: -62, w: 52, h: 54, color: 'green', freqHz: 0.36, phase: 5.1 },
+  // Streetlight halos
+  { x: 348, y: 4, w: 72, h: 72, color: 'amber', freqHz: 0.22, phase: 0.8 },
+  { x: 706, y: 4, w: 72, h: 72, color: 'amber', freqHz: 0.24, phase: 3.3 },
+];
 
-// Wide soft breathing warm glow (< 1Hz, low alpha, no high-frequency flicker)
-const LAMP_GLOWS = [
-  { x: 108, y: 164, radius: 118, freqHz: 0.32, phase: 0.0 },
-  { x: 280, y: 162, radius: 124, freqHz: 0.28, phase: 1.4 },
-  { x: 462, y: 164, radius: 120, freqHz: 0.35, phase: 2.8 },
-  { x: 656, y: 166, radius: 114, freqHz: 0.3, phase: 4.1 },
+const GROUND_RIPPLES = [
+  { x: 95, y: 268, phase: 0.12, period: 1.7, maxRx: 11 },
+  { x: 235, y: 318, phase: 0.45, period: 1.9, maxRx: 13 },
+  { x: 390, y: 282, phase: 0.78, period: 1.6, maxRx: 10 },
+  { x: 525, y: 356, phase: 0.28, period: 2.1, maxRx: 14 },
+  { x: 675, y: 294, phase: 0.62, period: 1.8, maxRx: 11 },
+  { x: 170, y: 396, phase: 0.89, period: 2.0, maxRx: 12 },
+  { x: 610, y: 422, phase: 0.05, period: 1.85, maxRx: 12 },
 ] as const;
 
 function drawCroppedBitmap(
@@ -448,6 +479,70 @@ function drawCroppedBitmap(
   ctx.drawImage(bmp, srcX, 0, srcW, bmp.height, clampedMin, destY, visW, destH);
 }
 
+function drawRainStreaks(
+  ctx: CanvasRenderingContext2D,
+  animSec: number,
+  reducedMotion: boolean,
+  viewMinX: number,
+  viewMaxX: number,
+  viewMinY: number,
+  viewMaxY: number,
+  layer: 'back' | 'front',
+): void {
+  if (reducedMotion) return;
+  const count = layer === 'back' ? 28 : 16;
+  const speed = layer === 'back' ? 520 : 760;
+  const lenY = layer === 'back' ? 22 : 30;
+  const slantX = layer === 'back' ? -4.5 : -6.5;
+  const spanX = Math.max(400, viewMaxX - viewMinX + 80);
+  const spanY = Math.max(450, viewMaxY - viewMinY + 120);
+
+  ctx.save();
+  ctx.strokeStyle =
+    layer === 'back' ? 'rgba(186, 214, 245, 0.14)' : 'rgba(210, 232, 255, 0.18)';
+  ctx.lineWidth = layer === 'back' ? 1 : 1.2;
+  ctx.beginPath();
+  for (let i = 0; i < count; i += 1) {
+    const seed = (i * 2654435761 + (layer === 'front' ? 97 : 13)) >>> 0;
+    const xBase = (seed % 1000) / 1000;
+    const yBase = ((seed >>> 10) % 1000) / 1000;
+    const spdMul = 0.85 + (((seed >>> 20) % 30) / 100);
+    const y = viewMinY - 40 + ((yBase * spanY + animSec * speed * spdMul) % spanY);
+    const x =
+      viewMinX -
+      40 +
+      (((xBase * spanX + animSec * slantX * 14 * spdMul) % spanX) + spanX) % spanX;
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + slantX, y + lenY);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawGroundRipples(
+  ctx: CanvasRenderingContext2D,
+  animSec: number,
+  reducedMotion: boolean,
+  viewMinX: number,
+  viewMaxX: number,
+): void {
+  if (reducedMotion) return;
+  ctx.save();
+  ctx.lineWidth = 1;
+  for (const rp of GROUND_RIPPLES) {
+    if (rp.x + 20 < viewMinX || rp.x - 20 > viewMaxX) continue;
+    const t = (animSec / rp.period + rp.phase) % 1;
+    const rx = 2 + t * rp.maxRx;
+    const ry = rx * 0.34;
+    const alpha = (1 - t) * 0.18;
+    ctx.strokeStyle = `rgba(186, 218, 250, ${alpha.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.ellipse(rp.x, rp.y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawNearAmbientDynamic(
   ctx: CanvasRenderingContext2D,
   animSec: number,
@@ -457,65 +552,30 @@ function drawNearAmbientDynamic(
   viewMinX: number,
   viewMaxX: number,
 ): void {
-  const sprites = ensureAmbientFxSprites();
-
-  // 1. Soft breathing warm lamp glows (< 1Hz, wide & low alpha)
-  if (sprites) {
+  // 1. Slow breathing neon sign glows & streetlight halos (< 1Hz)
+  const glows = ensureNeonGlowSprites();
+  if (glows) {
     ctx.save();
-    for (const lg of LAMP_GLOWS) {
-      if (lg.x + lg.radius < viewMinX || lg.x - lg.radius > viewMaxX) continue;
+    for (const ng of NEON_GLOW_LAYOUT) {
+      const drawW = ng.w * 2.1;
+      const drawH = ng.h * 1.75;
+      if (ng.x + drawW * 0.5 < viewMinX || ng.x - drawW * 0.5 > viewMaxX) continue;
       const wave = reducedMotion
         ? 0.5
-        : 0.5 + 0.5 * Math.sin(animSec * Math.PI * 2 * lg.freqHz + lg.phase);
-      ctx.globalAlpha = 0.08 + wave * 0.07;
+        : 0.5 + 0.5 * Math.sin(animSec * Math.PI * 2 * ng.freqHz + ng.phase);
+      ctx.globalAlpha = 0.14 + wave * 0.14;
       ctx.drawImage(
-        sprites.lampGlow,
-        lg.x - lg.radius,
-        lg.y - lg.radius,
-        lg.radius * 2,
-        lg.radius * 2,
+        glows[ng.color],
+        ng.x - drawW * 0.5,
+        ng.y - drawH * 0.5,
+        drawW,
+        drawH,
       );
     }
     ctx.restore();
   }
 
-  // 2. Three rising cooking steam plumes (x ≈ 90, 256, 438, y ≈ 190 upward)
-  if (sprites) {
-    ctx.save();
-    for (const pl of STEAM_PLUMES) {
-      if (pl.x + 36 < viewMinX || pl.x - 36 > viewMaxX) continue;
-      for (let p = 0; p < 4; p += 1) {
-        const cycle = reducedMotion
-          ? (p * 0.25 + 0.14) % 1
-          : (animSec * 0.34 + p * 0.25 + pl.seed * 0.17) % 1;
-        const py = pl.baseY - cycle * pl.height;
-        const drift = Math.sin(cycle * 4.2 + p + pl.seed) * (4 + cycle * 6);
-        const size = 20 + cycle * 28;
-        ctx.globalAlpha = Math.sin(cycle * Math.PI) * pl.baseAlpha;
-        ctx.drawImage(sprites.steamPuff, pl.x + drift - size / 2, py - size / 2, size, size);
-      }
-    }
-    ctx.restore();
-  }
-
-  // 3. 8 slowly rising warm embers
-  if (sprites) {
-    ctx.save();
-    for (const em of EMBER_SEEDS) {
-      if (em.x + 24 < viewMinX || em.x - 24 > viewMaxX) continue;
-      const cycle = reducedMotion
-        ? em.phase
-        : (animSec * em.speed + em.phase) % 1;
-      const ex = em.x + Math.sin(cycle * Math.PI * 2 + em.phase * 6) * em.drift;
-      const ey = em.baseY - cycle * em.rise;
-      const alpha = Math.sin(cycle * Math.PI) * 0.65;
-      ctx.globalAlpha = alpha;
-      ctx.drawImage(sprites.emberDot, ex - em.size / 2, ey - em.size / 2, em.size, em.size);
-    }
-    ctx.restore();
-  }
-
-  // 4. Spectators from crowd.webp (8 types x 2 poses, 112x184 cell, foot at (56,176), 0.5x display)
+  // 2. Spectators from crowd.webp
   const crowdBmp = stageAssets.crowd;
   if (crowdBmp) {
     const cheering = !reducedMotion && crowdCheerMs > 0;
@@ -549,8 +609,8 @@ function drawNearAmbientDynamic(
 }
 
 /**
- * Draws the realistic Taiwan Night Market stage background layers
- * (sky 0.25, near+crowd+ambient 0.85, ground 1.0) inside the camera transform.
+ * Draws the rain-night full-bleed stage background layers
+ * (edge fills, sky 0.25, near+neon+crowd 0.85, ground 1.0, ground ripples, back rain).
  */
 export function drawNightMarketBackground(
   ctx: CanvasRenderingContext2D,
@@ -564,15 +624,23 @@ export function drawNightMarketBackground(
   ctx.imageSmoothingQuality = 'high';
 
   const animSec = stageCtx.animTimeMs / 1000;
-  const halfW = STAGE_LOGICAL_W / (2 * Math.max(1, stageCtx.camZoom)) + 20;
+  const logicalH = stageCtx.logicalH ?? STAGE_LOGICAL_H;
+  const safeZoom = Math.max(1, stageCtx.camZoom);
+  const halfW = STAGE_LOGICAL_W / (2 * safeZoom) + 24;
+  const halfH = logicalH / (2 * safeZoom) + 24;
   const viewMinX = stageCtx.camX - halfW;
   const viewMaxX = stageCtx.camX + halfW;
+  const viewMinY = stageCtx.camY - halfH;
+  const viewMaxY = stageCtx.camY + halfH;
 
-  // Dark fallback backdrop when images have not yet finished loading (or failed)
-  if (!stageAssets.sky) {
-    ctx.fillStyle = '#0f1628';
-    ctx.fillRect(-LAYER_PAD_X, -LAYER_PAD_TOP, LAYER_SPAN_W, STAGE_FLOOR_Y + LAYER_PAD_TOP);
-  } else {
+  // Solid edge-color fills so extreme portrait/shake viewports never expose empty space
+  ctx.fillStyle = '#090e1c';
+  ctx.fillRect(-LAYER_PAD_X - 80, Math.min(viewMinY, SKY_DEST.y) - 80, LAYER_SPAN_W + 160, 240 - Math.min(viewMinY, SKY_DEST.y) + 80);
+  ctx.fillStyle = '#121824';
+  ctx.fillRect(-LAYER_PAD_X - 80, GROUND_DEST.y, LAYER_SPAN_W + 160, Math.max(viewMaxY, GROUND_DEST.y + GROUND_DEST.h) - GROUND_DEST.y + 120);
+
+  // Layer 1: Sky (0.25 horizontal parallax only)
+  if (stageAssets.sky) {
     const offSky = computeLayerOffset(
       PARALLAX_FACTORS.sky,
       stageCtx.camX,
@@ -584,7 +652,7 @@ export function drawNightMarketBackground(
       ctx,
       stageAssets.sky,
       SKY_DEST.x + offSky.dx,
-      SKY_DEST.y + offSky.dy,
+      SKY_DEST.y,
       SKY_DEST.w,
       SKY_DEST.h,
       viewMinX,
@@ -592,7 +660,7 @@ export function drawNightMarketBackground(
     );
   }
 
-  // Near layer (buildings + stalls + ambient FX + crowd, 0.85 parallax, dy=0 so zero seam at bottom=234)
+  // Layer 2: Near (0.85 horizontal parallax only) + neon glow + crowd
   const offNear = computeLayerOffset(
     PARALLAX_FACTORS.near,
     stageCtx.camX,
@@ -625,16 +693,8 @@ export function drawNightMarketBackground(
   );
   ctx.restore();
 
-  // Ground layer (1.0 exact — zero sliding with fighters, shadows, blood stains, traps)
-  if (!stageAssets.ground) {
-    ctx.fillStyle = '#1b1f2b';
-    ctx.fillRect(
-      -LAYER_PAD_X,
-      STAGE_FLOOR_Y,
-      LAYER_SPAN_W,
-      STAGE_LOGICAL_H - STAGE_FLOOR_Y + LAYER_PAD_BOTTOM,
-    );
-  } else {
+  // Layer 3: Ground (1.0 exact)
+  if (stageAssets.ground) {
     drawCroppedBitmap(
       ctx,
       stageAssets.ground,
@@ -646,37 +706,33 @@ export function drawNightMarketBackground(
       viewMaxX,
     );
   }
+
+  // Rain ripples on wet court & distant back rain streaks
+  drawGroundRipples(ctx, animSec, stageCtx.reducedMotion, viewMinX, viewMaxX);
+  drawRainStreaks(ctx, animSec, stageCtx.reducedMotion, viewMinX, viewMaxX, viewMinY, viewMaxY, 'back');
 }
 
 /**
- * Draws the foreground silhouette layer (1.15 parallax) AFTER fighters and ground FX.
+ * Draws the subtle foreground rain streak layer AFTER fighters and FX.
+ * (Old foreground.webp layer has been removed.)
  */
 export function drawNightMarketForeground(
   ctx: CanvasRenderingContext2D,
   stageCtx: StageRenderContext,
 ): void {
-  const fgBmp = stageAssets.foreground;
-  if (!fgBmp) return;
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-
-  const halfW = STAGE_LOGICAL_W / (2 * Math.max(1, stageCtx.camZoom)) + 20;
-  const offFg = computeLayerOffset(
-    PARALLAX_FACTORS.foreground,
-    stageCtx.camX,
-    stageCtx.camY,
-    stageCtx.reducedMotion,
-    0,
-  );
-  drawCroppedBitmap(
+  const animSec = stageCtx.animTimeMs / 1000;
+  const logicalH = stageCtx.logicalH ?? STAGE_LOGICAL_H;
+  const safeZoom = Math.max(1, stageCtx.camZoom);
+  const halfW = STAGE_LOGICAL_W / (2 * safeZoom) + 24;
+  const halfH = logicalH / (2 * safeZoom) + 24;
+  drawRainStreaks(
     ctx,
-    fgBmp,
-    FG_DEST.x + offFg.dx,
-    FG_DEST.y,
-    FG_DEST.w,
-    FG_DEST.h,
+    animSec,
+    stageCtx.reducedMotion,
     stageCtx.camX - halfW,
     stageCtx.camX + halfW,
+    stageCtx.camY - halfH,
+    stageCtx.camY + halfH,
+    'front',
   );
 }

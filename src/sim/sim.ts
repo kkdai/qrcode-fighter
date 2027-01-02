@@ -1,3 +1,4 @@
+import { signatureSlot } from '../gen/generate.ts';
 import { statsAtLevel } from '../gen/growth.ts';
 import type { MoveSlot } from '../gen/types.ts';
 import { ACTIONS } from './actions.ts';
@@ -106,12 +107,49 @@ export function mirrorInput(input: Input): Input {
   return mirrored;
 }
 
+export type UsableSpecial = {
+  readonly equippedIdx: 0 | 1 | 2;
+  readonly slot: MoveSlot;
+  readonly spec: SpecialSpec;
+  readonly cooldown: number;
+  readonly healUses: number;
+};
+
+/**
+ * Shared helper for sim, AI, HUD, and touch controls:
+ * returns the fighter's single signature special when singleSpecial is active,
+ * or all 3 equipped specials in legacy mode.
+ */
+export function getUsableSpecials(
+  f: FighterState,
+  singleSpecial?: boolean,
+): readonly UsableSpecial[] {
+  const indices: readonly (0 | 1 | 2)[] =
+    singleSpecial && f.signatureIdx !== undefined ? [f.signatureIdx] : [0, 1, 2];
+  return indices.map((equippedIdx) => {
+    const slot = f.moves[equippedIdx]!;
+    return {
+      equippedIdx,
+      slot,
+      spec: getSpecial(f.characterId, slot),
+      cooldown: f.cooldowns[equippedIdx]!,
+      healUses: f.healUses[equippedIdx]!,
+    };
+  });
+}
+
 function createFighterState(
   config: MatchConfig['fighters'][0],
   x: number,
   facing: Facing,
+  singleSpecial: boolean,
 ): FighterState {
   const stats = statsAtLevel(config.fighter, config.level);
+  const sigSlot = singleSpecial ? signatureSlot(config.fighter) : null;
+  const sigIdx =
+    sigSlot !== null
+      ? (Math.max(0, config.fighter.moves.indexOf(sigSlot)) as 0 | 1 | 2)
+      : undefined;
   return {
     characterId: config.fighter.characterId,
     paletteId: config.fighter.paletteId,
@@ -149,22 +187,25 @@ function createFighterState(
     healUses: [0, 0, 0],
     shieldTicks: 0,
     shieldReduce: 0,
+    ...(sigIdx !== undefined ? { signatureIdx: sigIdx } : {}),
   };
 }
 
 export function createMatch(config: MatchConfig): MatchState {
   const seed = ((config.seed ?? 1) >>> 0) || 1;
+  const singleSpecial = config.singleSpecial === true;
   return {
     tick: 0,
     rng: seed,
     fighters: [
-      createFighterState(config.fighters[0], START_X_A, 1),
-      createFighterState(config.fighters[1], START_X_B, -1),
+      createFighterState(config.fighters[0], START_X_A, 1, singleSpecial),
+      createFighterState(config.fighters[1], START_X_B, -1, singleSpecial),
     ],
     projectiles: [],
     traps: [],
     winner: null,
     endReason: null,
+    ...(singleSpecial ? { singleSpecial: true } : {}),
   };
 }
 
@@ -231,9 +272,19 @@ function isGuardActive(f: FighterState): boolean {
   return spec.guardStartup !== undefined && f.actionTick >= spec.guardStartup;
 }
 
-function tryStartSpecial(f: FighterState, input: Input): boolean {
-  const cmd = parseSpecialCommand(input, f.prevInput, f.facing);
-  const idx = commandToEquippedIndex(cmd);
+function tryStartSpecial(f: FighterState, input: Input, singleSpecial: boolean): boolean {
+  let idx: 0 | 1 | 2 | null;
+  if (singleSpecial) {
+    const pressed = input & ~f.prevInput;
+    if ((input & INPUT_DEFEND) === 0 || (pressed & INPUT_ATTACK) === 0) {
+      return false;
+    }
+    const usable = getUsableSpecials(f, true);
+    idx = usable[0]?.equippedIdx ?? null;
+  } else {
+    const cmd = parseSpecialCommand(input, f.prevInput, f.facing);
+    idx = commandToEquippedIndex(cmd);
+  }
   if (idx === null) return false;
   if (f.cooldowns[idx] > 0) return false;
 
@@ -263,6 +314,7 @@ function updateFighterPreHit(
   side: Side,
   input: Input,
   tick: number,
+  singleSpecial: boolean,
 ): PreHitResult {
   const next: FighterState = {
     ...f,
@@ -361,7 +413,7 @@ function updateFighterPreHit(
   // State transitions & velocity based on current action
   const action = next.action;
   if (action === 'idle' || action === 'walk') {
-    if (tryStartSpecial(next, input)) {
+    if (tryStartSpecial(next, input, singleSpecial)) {
       // Entered special on same tick as defend+dir+attack
     } else if ((input & INPUT_DEFEND) !== 0) {
       enterAction(next, 'defend');
@@ -402,7 +454,7 @@ function updateFighterPreHit(
       next.vz = 0;
     }
   } else if (action === 'run') {
-    if (tryStartSpecial(next, input)) {
+    if (tryStartSpecial(next, input, singleSpecial)) {
       // Entered special from run
     } else if ((input & INPUT_DEFEND) !== 0) {
       enterAction(next, 'defend');
@@ -427,7 +479,7 @@ function updateFighterPreHit(
       next.vz = dirZ * WALK_SPEED_Z;
     }
   } else if (action === 'defend') {
-    if (tryStartSpecial(next, input)) {
+    if (tryStartSpecial(next, input, singleSpecial)) {
       // Entered special from defend
     } else if ((input & INPUT_DEFEND) === 0) {
       enterAction(next, 'idle');
@@ -896,8 +948,9 @@ export function step(state: MatchState, inputs: readonly [Input, Input]): MatchS
   const rng = nextRng(state.rng);
 
   // Phase 1: independent fighter updates
-  const preA = updateFighterPreHit(state.fighters[0], state.fighters[1].x, 0, inputs[0], nextTick);
-  const preB = updateFighterPreHit(state.fighters[1], state.fighters[0].x, 1, inputs[1], nextTick);
+  const singleSpecial = state.singleSpecial === true;
+  const preA = updateFighterPreHit(state.fighters[0], state.fighters[1].x, 0, inputs[0], nextTick, singleSpecial);
+  const preB = updateFighterPreHit(state.fighters[1], state.fighters[0].x, 1, inputs[1], nextTick, singleSpecial);
   const fA = preA.fighter;
   const fB = preB.fighter;
 
@@ -1144,6 +1197,7 @@ export function step(state: MatchState, inputs: readonly [Input, Input]): MatchS
     traps: winner !== null ? [] : remainingTraps,
     winner,
     endReason,
+    ...(singleSpecial ? { singleSpecial: true } : {}),
   };
 }
 

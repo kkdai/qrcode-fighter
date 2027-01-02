@@ -138,7 +138,13 @@ function main(): void {
       }
     }
 
-    for (const [actionName, expectedCount] of Object.entries(EXPECTED_ACTION_FRAMES)) {
+    const actionsToCheck: Array<[string, number]> = Object.entries(EXPECTED_ACTION_FRAMES);
+    // Optional 19th action: portrait (1 frame)
+    if (meta.actions.portrait) {
+      actionsToCheck.push(['portrait', 1]);
+    }
+
+    for (const [actionName, expectedCount] of actionsToCheck) {
       const action = meta.actions[actionName];
       if (!action || !Array.isArray(action.frames)) {
         errors.push(`${code}: missing action "${actionName}"`);

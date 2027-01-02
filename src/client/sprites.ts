@@ -230,6 +230,57 @@ export function computePreviewPlacement(
 }
 
 /**
+ * Renders a square avatar portrait into a HiDPI canvas (DPR capped at 2).
+ * Uses `actions.portrait.frames[0]` when available, otherwise falls back to cropping
+ * the head/upper-body region of `actions.idle.frames[0]`.
+ */
+export function drawPortraitPreview(
+  canvas: HTMLCanvasElement,
+  sheet: LoadedSpriteSheet,
+  cssSize: number,
+): void {
+  const dpr = Math.min(2, Math.max(1, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1));
+  const target = Math.max(1, Math.round(cssSize * dpr));
+  if (canvas.width !== target || canvas.height !== target) {
+    canvas.width = target;
+    canvas.height = target;
+  }
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssSize, cssSize);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const portraitRect = sheet.meta.actions.portrait?.frames[0];
+  if (portraitRect) {
+    const p = computePreviewPlacement(portraitRect, cssSize, cssSize, 0.02);
+    ctx.drawImage(
+      sheet.canvas,
+      portraitRect.x,
+      portraitRect.y,
+      portraitRect.w,
+      portraitRect.h,
+      p.dx,
+      p.dy,
+      p.dw,
+      p.dh,
+    );
+    return;
+  }
+
+  // Fallback: upper-body/head crop of idle[0]
+  const idleRect = sheet.meta.actions.idle?.frames[0];
+  if (!idleRect) return;
+  const cropH = Math.max(1, Math.round(idleRect.h * 0.48));
+  const cropSize = Math.min(idleRect.w, cropH);
+  const sx = idleRect.x + Math.round((idleRect.w - cropSize) / 2);
+  const sy = idleRect.y;
+  ctx.drawImage(sheet.canvas, sx, sy, cropSize, cropSize, 0, 0, cssSize, cssSize);
+}
+
+/**
  * Renders the character's idle[0] frame centered and scaled cleanly into a HiDPI preview canvas (DPR capped at 2).
  */
 export function drawIdlePreview(

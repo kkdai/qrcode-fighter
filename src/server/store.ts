@@ -52,6 +52,7 @@ export type MatchRecord = {
   settledResult: MatchSettledResult | null;
   cpuSkill?: number;
   ranked?: boolean;
+  singleSpecial?: boolean;
 };
 
 export type StoreErrorCode =
@@ -146,6 +147,7 @@ export interface Store {
     cpuLevel?: number;
     useCpuSkill?: boolean;
     ranked?: boolean;
+    singleSpecial?: boolean;
     nowMs: number;
   }): Promise<MatchRecord>;
 

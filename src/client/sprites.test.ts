@@ -5,11 +5,12 @@ import {
   PromiseLruCache,
   SPRITE_CACHE_MAX_ENTRIES,
   computePreviewPlacement,
+  drawPortraitPreview,
   recolorSpritePixels,
   resolveFighterFrame,
   toneSpritePaletteRgb,
 } from './sprites.ts';
-import type { SheetMeta } from './sprites.ts';
+import type { LoadedSpriteSheet, SheetMeta } from './sprites.ts';
 
 describe('PromiseLruCache (sprite sheet memory cap)', () => {
   it('enforces max capacity of 4, refreshes recency on read, and reloads evicted entries cleanly', async () => {
@@ -393,5 +394,73 @@ describe('computePreviewPlacement (auto-centered fit-inside preview)', () => {
     expect(p.dh).toBeCloseTo(96 * 0.4, 4);
     expect(p.dx).toBeCloseTo(9.6, 4);
     expect(p.dy).toBeCloseTo((96 - p.dh) / 2, 4);
+  });
+});
+
+describe('drawPortraitPreview (portrait action with idle head-crop fallback)', () => {
+  function makeFakeCanvas() {
+    const calls: Array<{ args: number[] }> = [];
+    const ctx = {
+      setTransform: () => {},
+      clearRect: () => {},
+      drawImage: (_img: unknown, ...args: number[]) => {
+        calls.push({ args });
+      },
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high',
+    };
+    const canvas = {
+      width: 112,
+      height: 112,
+      style: { width: '', height: '' },
+      getContext: () => ctx,
+    } as unknown as HTMLCanvasElement;
+    return { canvas, calls };
+  }
+
+  it('uses actions.portrait.frames[0] directly when present', () => {
+    const { canvas, calls } = makeFakeCanvas();
+    const sheet = {
+      canvas: {} as HTMLCanvasElement,
+      meta: {
+        id: 'forge',
+        characterId: 0,
+        frameSize: [288, 288] as [number, number],
+        displayHeight: 136,
+        actions: {
+          idle: { anchor: [144, 270] as [number, number], frames: [{ x: 0, y: 0, w: 160, h: 260 }] },
+          portrait: { anchor: [80, 160] as [number, number], frames: [{ x: 500, y: 600, w: 160, h: 160 }] },
+        },
+      },
+    } as unknown as LoadedSpriteSheet;
+
+    drawPortraitPreview(canvas, sheet, 56);
+    expect(calls).toHaveLength(1);
+    // Draws full portrait frame (sx=500, sy=600, sw=160, sh=160)
+    expect(calls[0]!.args.slice(0, 4)).toEqual([500, 600, 160, 160]);
+  });
+
+  it('falls back to upper-body/head crop of idle[0] when portrait action is absent', () => {
+    const { canvas, calls } = makeFakeCanvas();
+    const sheet = {
+      canvas: {} as HTMLCanvasElement,
+      meta: {
+        id: 'forge',
+        characterId: 0,
+        frameSize: [288, 288] as [number, number],
+        displayHeight: 136,
+        actions: {
+          idle: { anchor: [144, 270] as [number, number], frames: [{ x: 10, y: 20, w: 160, h: 260 }] },
+        },
+      },
+    } as unknown as LoadedSpriteSheet;
+
+    drawPortraitPreview(canvas, sheet, 56);
+    expect(calls).toHaveLength(1);
+    const [sx, sy, sw, sh] = calls[0]!.args;
+    expect(sx).toBeGreaterThanOrEqual(10);
+    expect(sy).toBe(20);
+    expect(sw).toBe(sh);
+    expect(sh).toBeLessThan(260);
   });
 });

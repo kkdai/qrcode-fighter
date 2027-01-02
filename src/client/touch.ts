@@ -8,7 +8,7 @@ import {
   INPUT_RIGHT,
   INPUT_UP,
   TICKS_PER_SECOND,
-  getSpecial,
+  getUsableSpecials,
 } from '../sim/index.ts';
 import type { Facing, FighterState, Input } from '../sim/index.ts';
 
@@ -73,6 +73,7 @@ export class TouchInput {
   private pendingRepressButtons: Input = 0;
   private lastEmittedInput: Input = 0;
   private specialBtns: Array<HTMLElement | null> = [null, null, null];
+  private lastSpecialCooldowns: [number, number, number] = [0, 0, 0];
 
   /** Latches a brief button press so inputs tapped during hitstop are delivered on the next sim tick. */
   tapButton(bit: Input): void {
@@ -215,20 +216,57 @@ export class TouchInput {
     window.addEventListener('blur', () => this.clear());
   }
 
-  updateSpecialLabels(fighter: FighterState): void {
-    for (let i = 0; i < 3; i += 1) {
+  updateSpecialLabels(fighter: FighterState, singleSpecial?: boolean): void {
+    const usable = getUsableSpecials(fighter, singleSpecial);
+    for (let i = 0; i < this.specialBtns.length; i += 1) {
       const btn = this.specialBtns[i];
       if (!btn) continue;
-      const slot = fighter.moves[i]!;
-      const sp = getSpecial(fighter.characterId, slot);
-      const cd = fighter.cooldowns[i]!;
-      const nameEl = btn.querySelector('.sp-name');
-      const cdEl = btn.querySelector('.sp-cd');
-      if (nameEl) nameEl.textContent = sp.name;
-      if (cdEl) {
-        cdEl.textContent = cd > 0 ? `${(cd / TICKS_PER_SECOND).toFixed(1)}s` : 'OK';
+      const item = usable[i];
+      if (!item) {
+        btn.style.display = 'none';
+        continue;
       }
-      btn.classList.toggle('on-cd', cd > 0);
+      btn.style.display = '';
+      const slotWrap = btn.closest('.skill-slot-wrap');
+      const nameEl = (slotWrap ?? btn).querySelector<HTMLElement>('.sp-name');
+      const cdEl = btn.querySelector<HTMLElement>('.sp-cd');
+      const fillEl = btn.querySelector<HTMLElement>('.sp-cd-fill');
+      const iconEl = btn.querySelector<HTMLElement>('.skill-btn-icon');
+      const fallbackEl = btn.querySelector<HTMLElement>('.skill-btn-fallback');
+
+      if (nameEl) nameEl.textContent = item.spec.name;
+      if (fallbackEl) fallbackEl.textContent = item.spec.name.slice(0, 2);
+
+      if (iconEl) {
+        const xPct = (item.slot / 5) * 100;
+        const yPct = (fighter.characterId / 6) * 100;
+        iconEl.style.backgroundPosition = `${xPct}% ${yPct}%`;
+      }
+
+      const maxCdTicks = Math.max(1, Math.round(item.spec.cooldownSec * TICKS_PER_SECOND));
+      const onCd = item.cooldown > 0;
+      const prevCd = this.lastSpecialCooldowns[i] ?? 0;
+      this.lastSpecialCooldowns[i] = item.cooldown;
+
+      if (cdEl) {
+        cdEl.textContent = onCd ? `${(item.cooldown / TICKS_PER_SECOND).toFixed(1)}s` : '';
+      }
+      if (fillEl) {
+        const progressPct = onCd
+          ? Math.max(0, Math.min(100, Math.round((1 - item.cooldown / maxCdTicks) * 100)))
+          : 100;
+        fillEl.style.height = onCd ? `${progressPct}%` : '0%';
+      }
+
+      btn.classList.toggle('on-cd', onCd);
+      btn.classList.toggle('sp-ready', !onCd);
+
+      if (prevCd > 0 && !onCd) {
+        btn.classList.remove('sp-ready-flash');
+        // Force reflow so one-shot CSS flash animation replays cleanly
+        void btn.offsetWidth;
+        btn.classList.add('sp-ready-flash');
+      }
     }
   }
 
@@ -242,6 +280,7 @@ export class TouchInput {
     this.freshButtons = 0;
     this.pendingRepressButtons = 0;
     this.lastEmittedInput = 0;
+    this.lastSpecialCooldowns = [0, 0, 0];
     for (const entry of this.activeButtons.values()) {
       entry.el.classList.remove('pressed');
     }
@@ -252,7 +291,12 @@ export class TouchInput {
     }
   }
 
-  readInput(facing: Facing = 1, fighter?: FighterState, externalHeldBits: Input = 0): Input {
+  readInput(
+    facing: Facing = 1,
+    fighter?: FighterState,
+    externalHeldBits: Input = 0,
+    singleSpecial?: boolean,
+  ): Input {
     let bits: Input = this.joystickBits | externalHeldBits | this.latchedButtons;
     const fresh = this.freshButtons;
     this.latchedButtons = 0;
@@ -293,7 +337,9 @@ export class TouchInput {
 
     if (this.pendingSpecial !== null) {
       const { idx } = this.pendingSpecial;
-      if (fighter && fighter.cooldowns[idx]! > 0) {
+      const usable = fighter ? getUsableSpecials(fighter, singleSpecial) : [];
+      const cdIdx = singleSpecial ? (usable[0]?.equippedIdx ?? idx) : idx;
+      if (fighter && fighter.cooldowns[cdIdx]! > 0) {
         this.pendingSpecial = null;
       } else {
         const prevIn = fighter ? fighter.prevInput : this.lastEmittedInput;
@@ -305,15 +351,17 @@ export class TouchInput {
           fighter.action === 'defend';
 
         if (canAct && (prevIn & INPUT_ATTACK) === 0) {
-          const dirBit =
-            idx === 0
-              ? facing === 1
-                ? INPUT_RIGHT
-                : INPUT_LEFT
-              : idx === 1
-                ? INPUT_UP
-                : INPUT_DOWN;
-          const specialInput = INPUT_DEFEND | dirBit | INPUT_ATTACK;
+          const specialInput = singleSpecial
+            ? INPUT_DEFEND | INPUT_ATTACK
+            : INPUT_DEFEND |
+              (idx === 0
+                ? facing === 1
+                  ? INPUT_RIGHT
+                  : INPUT_LEFT
+                : idx === 1
+                  ? INPUT_UP
+                  : INPUT_DOWN) |
+              INPUT_ATTACK;
           this.pendingSpecial = null;
           this.lastEmittedInput = specialInput;
           return specialInput;

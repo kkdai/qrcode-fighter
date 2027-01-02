@@ -13,12 +13,14 @@ export {
   calcDamage,
   calcShieldDamage,
   createMatch,
+  getUsableSpecials,
   hashState,
   mirrorInput,
   nextRng,
   parseSpecialCommand,
   step,
 } from './sim.ts';
+export type { UsableSpecial } from './sim.ts';
 export { SPECIALS, getSpecial } from './specials.ts';
 export type { SpecialEffect, SpecialKind, SpecialSpec } from './specials.ts';
 export {

@@ -35,7 +35,7 @@
 - 勝負確定後，勝負與 HP 不再改變，但還在空中的角色要繼續受重力落地（敗者躺地）；全部落地後 step 回傳原 state。
 - 傷害 `max(1, floor(power*atk/def))`；防禦時 `max(1, floor(傷害/5))`。
 - 回合 90 秒（5400 tick）。時間到比 `hp/maxHp`（用交叉相乘，不用浮點），相同為平手。雙方同 tick 歸零為平手。
-- 特技（M2）之後以同一張動作表擴充，`defend+方向+attack` 的輸入序列解析先留介面。
+- 絕招（M2／單招模式）：`MatchConfig.singleSpecial = true` 時每名角色僅能使用 `signatureSlot` 那 1 招，以 `防+攻`（方向可有可無）發動；缺省為 `false` 以相容舊場次 3 招重播。
 
 ## CPU
 `src/sim/ai.ts`：`cpuInput(state, side, skill = MAX_CPU_SKILL) -> Input`（玩家對戰進度上限 `MAX_PLAYER_CPU_SKILL = 9`，畫面顯示為強度 1–10（最強）；`MAX_CPU_SKILL = 10` 僅保留給舊場次與舊分頁重播），只讀 state，結果可重現。

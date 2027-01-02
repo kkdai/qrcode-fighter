@@ -7,6 +7,7 @@ import {
   TICKS_PER_SECOND,
   UNIT_PER_PX,
   getSpecial,
+  getUsableSpecials,
 } from '../sim/index.ts';
 import type { FighterState, MatchState, Side } from '../sim/index.ts';
 import {
@@ -1022,6 +1023,7 @@ function drawFighter(
   recoil?: FighterRecoilState,
   bounce?: AttackerBounceState,
   koVisual?: KoVisualState | null,
+  degraded = false,
 ): void {
   const { sx: baseSx, sy: baseSy, groundY } = worldToScreen(f.x, f.y, f.z);
   const koAirborne = Boolean(koVisual && !koVisual.landed && f.action === 'ko');
@@ -1043,6 +1045,31 @@ function drawFighter(
   ctx.beginPath();
   ctx.ellipse(sx, groundY, 28 * shadowScale, 9 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
+
+  // Wet-ground character reflection (single extra drawImage per fighter; disabled in degraded mode)
+  if (sheet && !degraded) {
+    const { rect, anchor } = resolveFighterFrame(renderFighter, sheet.meta);
+    const scale = getSheetRenderScale(sheet.meta);
+    const dx = -anchor[0] * scale;
+    const dy = -anchor[1] * scale;
+    const dw = rect.w * scale;
+    const dh = rect.h * scale;
+    const reflY = groundY + airHeightPx;
+    const reflAlpha = 0.19 * Math.max(0.2, 1 - airHeightPx / 240);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(sx + vt.offsetX - dw, groundY - 2, dw * 2, dh * 0.78);
+    ctx.clip();
+    ctx.globalAlpha = spec.invincible && f.action !== 'ko' ? reflAlpha * 0.65 : reflAlpha;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'low';
+    ctx.translate(sx + vt.offsetX, reflY + vt.offsetY);
+    if (vt.angleRad !== 0) ctx.rotate(-vt.angleRad * 0.5);
+    ctx.scale(vt.scaleX * (f.facing === -1 ? -1 : 1), -0.76 * vt.scaleY);
+    ctx.drawImage(sheet.canvas, rect.x, rect.y, rect.w, rect.h, dx, dy, dw, dh);
+    ctx.restore();
+  }
 
   ctx.save();
   if (spec.invincible && f.action !== 'ko') {
@@ -1107,7 +1134,7 @@ function drawFighter(
   }
   ctx.restore();
 
-  // Compact 1P / 2P tag only (no debug action names)
+  // Compact P1 / CPU / P2 tag only (no debug action names)
   const labelX = Math.max(28, Math.min(CANVAS_W - 28, sx + vt.offsetX));
   const labelY = sy - bodyH * 1.16 - 10 + labelOffsetY;
   ctx.font = '800 11px system-ui, sans-serif';
@@ -1115,7 +1142,7 @@ function drawFighter(
   ctx.lineWidth = 3;
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
   ctx.strokeText(label, labelX, labelY);
-  ctx.fillStyle = label === '1P' ? '#86efac' : '#93c5fd';
+  ctx.fillStyle = label === 'P1' || label === '1P' ? '#86efac' : '#93c5fd';
   ctx.fillText(label, labelX, labelY);
 }
 
@@ -1393,6 +1420,12 @@ export type HudOptions = {
   touchControlsVisible?: boolean;
   /** Hide winner banner during KO finish slowmo until sequence completes (defaults to true). */
   showWinnerBanner?: boolean;
+  /** True when FrameRateMonitor has degraded quality (disables wet-ground reflections). */
+  degraded?: boolean;
+  /** Skip canvas HUD when unified HTML/CSS HUD overlay is active. */
+  skipCanvasHud?: boolean;
+  /** Overhead label for right-side fighter ('CPU' in CPU mode, 'P2' in PvP; defaults to 'P2'). */
+  p2Label?: 'CPU' | 'P2';
 };
 
 export type HudLayout = {
@@ -1443,17 +1476,20 @@ function drawSpecialCooldowns(
   xStart: number,
   alignRight: boolean,
   yStart = 78,
+  singleSpecial?: boolean,
 ): void {
+  const usable = getUsableSpecials(f, singleSpecial);
   const cmds = ['防+前+攻', '防+上+攻', '防+下+攻'] as const;
   ctx.font = '11px system-ui, sans-serif';
   ctx.textAlign = alignRight ? 'right' : 'left';
-  for (let i = 0; i < 3; i += 1) {
-    const slot = f.moves[i]!;
-    const sp = getSpecial(f.characterId, slot);
-    const cd = f.cooldowns[i]!;
-    const cdText = cd > 0 ? `${(cd / TICKS_PER_SECOND).toFixed(1)}s` : 'OK';
-    ctx.fillStyle = cd > 0 ? '#94a3b8' : '#fde047';
-    ctx.fillText(`${cmds[i]} ${sp.name} [${cdText}]`, xStart, yStart + i * 14);
+  for (let i = 0; i < usable.length; i += 1) {
+    const item = usable[i]!;
+    const cdText = item.cooldown > 0 ? `${(item.cooldown / TICKS_PER_SECOND).toFixed(1)}s` : '可用';
+    ctx.fillStyle = item.cooldown > 0 ? '#94a3b8' : '#fde047';
+    const label = singleSpecial
+      ? `絕招 ${item.spec.name} [${cdText}]`
+      : `${cmds[i]} ${item.spec.name} [${cdText}]`;
+    ctx.fillText(label, xStart, yStart + i * 14);
   }
 }
 
@@ -1548,21 +1584,21 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState, hudOptions?: 
     ctx.fillText(`Lv.${fB.level} (${fB.hp}/${fB.maxHp})`, plateRightX + plateW - 8, line2Y, maxTextW);
 
     if (layout.showSpecialList) {
-      drawSpecialCooldowns(ctx, fA, plateLeftX + 8, false, plateY + 70);
-      drawSpecialCooldowns(ctx, fB, plateRightX + plateW - 8, true, plateY + 70);
+      drawSpecialCooldowns(ctx, fA, plateLeftX + 8, false, plateY + 70, state.singleSpecial);
+      drawSpecialCooldowns(ctx, fB, plateRightX + plateW - 8, true, plateY + 70, state.singleSpecial);
     }
   } else {
     ctx.font = `bold ${layout.nameFontPx}px system-ui, sans-serif`;
     ctx.fillStyle = '#f8fafc';
     ctx.textAlign = 'left';
     ctx.fillText(`1P ${charA.name} Lv.${fA.level} (${fA.hp}/${fA.maxHp})`, 24, barY + 38);
-    drawSpecialCooldowns(ctx, fA, 24, false);
+    drawSpecialCooldowns(ctx, fA, 24, false, 78, state.singleSpecial);
 
     ctx.font = `bold ${layout.nameFontPx}px system-ui, sans-serif`;
     ctx.fillStyle = '#f8fafc';
     ctx.textAlign = 'right';
     ctx.fillText(`2P ${charB.name} Lv.${fB.level} (${fB.hp}/${fB.maxHp})`, CANVAS_W - 24, barY + 38);
-    drawSpecialCooldowns(ctx, fB, CANVAS_W - 24, true);
+    drawSpecialCooldowns(ctx, fB, CANVAS_W - 24, true, 78, state.singleSpecial);
   }
 
   const remainingTicks = Math.max(0, MAX_TICKS - state.tick);
@@ -1600,34 +1636,82 @@ function drawHud(ctx: CanvasRenderingContext2D, state: MatchState, hudOptions?: 
   }
 }
 
-function updateCamera(fx: HitFxState, state: MatchState): void {
+export type CameraTarget = {
+  camX: number;
+  camY: number;
+  zoom: number;
+  isPortrait: boolean;
+};
+
+/**
+ * Pure camera framing helper for both landscape (16:9 / mobile landscape) and portrait viewports.
+ * In portrait (logicalH > 500), zooms 1.0..2.0 based on fighter spacing and frames fighter feet
+ * at ~56% of screen height (within 52–60%), keeping both fighters inside the viewport.
+ */
+export function computeCameraTarget(
+  state: MatchState,
+  fx: HitFxState,
+  logicalH = CANVAS_H,
+): CameraTarget {
   const fA = state.fighters[0];
   const fB = state.fighters[1];
   const posA = worldToScreen(fA.x, fA.y, fA.z);
   const posB = worldToScreen(fB.x, fB.y, fB.z);
+  const isPortrait = logicalH > 500;
+  const koActive = !fx.reducedMotion && fx.koZoomWeight > 0.001 && fx.koLoser !== null;
 
-  // Horizontal span needed (both fighters + generous weapon/knockback margin)
+  if (isPortrait) {
+    // Portrait: zoom 1.0..2.0 so fighters stay comfortably inside [0, 800] with margin
+    const spanX = Math.abs(posA.sx - posB.sx) + 220;
+    const baseTargetZoom = Math.min(2.0, Math.max(1.0, CANVAS_W / spanX));
+    const koTargetZoom = Math.min(2.0, Math.max(1.6, baseTargetZoom + 0.35));
+    const zoom = koActive
+      ? baseTargetZoom + (koTargetZoom - baseTargetZoom) * fx.koZoomWeight
+      : baseTargetZoom;
+
+    const halfW = CANVAS_W / (2 * zoom);
+    const halfH = logicalH / (2 * zoom);
+
+    let rawCamX = (posA.sx + posB.sx) / 2;
+    const avgGroundY = (posA.groundY + posB.groundY) / 2;
+    // Place fighter feet at 56% of screen height:
+    // logicalH/2 + (avgGroundY - camY) * zoom = 0.56 * logicalH  =>  camY = avgGroundY - 0.06 * logicalH / zoom
+    let rawCamY = avgGroundY - (0.06 * logicalH) / zoom;
+
+    if (koActive && fx.koLoser !== null) {
+      const loserPos = fx.koLoser === 0 ? posA : posB;
+      const koOffX = fx.koVisual && fx.koVisual.loser === fx.koLoser ? fx.koVisual.xPx : 0;
+      const koOffY = fx.koVisual && fx.koVisual.loser === fx.koLoser && !fx.koVisual.landed ? -fx.koVisual.yPx : 0;
+      const focusX = clampKoVisualX(loserPos.sx, koOffX);
+      const focusY = loserPos.sy + koOffY - 44;
+      rawCamX = rawCamX + (focusX - rawCamX) * fx.koZoomWeight;
+      rawCamY = rawCamY + (focusY - rawCamY) * fx.koZoomWeight;
+    }
+
+    const camX = Math.max(halfW, Math.min(CANVAS_W - halfW, rawCamX));
+    const minCamY = -760 + halfH;
+    const maxCamY = 1150 - halfH;
+    const camY = minCamY <= maxCamY ? Math.max(minCamY, Math.min(maxCamY, rawCamY)) : 195;
+
+    return { camX, camY, zoom, isPortrait: true };
+  }
+
+  // Landscape / desktop framing
   const spanX = Math.abs(posA.sx - posB.sx) + 300;
   const zoomX = Math.min(1.3, Math.max(1.0, CANVAS_W / spanX));
 
-  // Vertical span needed (keep heads cleanly below HUD cooldowns and feet inside stage)
   const minHeadY = Math.min(posA.sy, posB.sy) - 108;
   const maxFootY = Math.max(posA.groundY, posB.groundY) + 18;
   const spanY = Math.max(250, maxFootY - Math.min(minHeadY, 155)) + 95;
-  const zoomY = Math.min(1.3, Math.max(1.0, CANVAS_H / spanY));
+  const zoomY = Math.min(1.3, Math.max(1.0, logicalH / spanY));
 
-  const koActive = !fx.reducedMotion && fx.koZoomWeight > 0.001 && fx.koLoser !== null;
   const baseTargetZoom = Math.min(zoomX, zoomY);
-  const targetZoom = koActive
+  const zoom = koActive
     ? baseTargetZoom + (1.6 - baseTargetZoom) * fx.koZoomWeight
     : baseTargetZoom;
-  // Reach 1.6x KO focus within the first 150ms of slowmo
-  const zoomLerp = koActive ? 0.52 : 0.12;
-  fx.camZoom += (targetZoom - fx.camZoom) * zoomLerp;
-  const zoom = Math.max(1.0, Math.min(1.65, fx.camZoom));
 
   const halfW = CANVAS_W / (2 * zoom);
-  const halfH = CANVAS_H / (2 * zoom);
+  const halfH = logicalH / (2 * zoom);
 
   let rawCamX = (posA.sx + posB.sx) / 2;
   let rawCamY = (posA.groundY + posB.groundY) / 2 - 62 - (Math.max(fA.y, fB.y) / UNIT_PER_PX) * 0.35;
@@ -1642,15 +1726,41 @@ function updateCamera(fx: HitFxState, state: MatchState): void {
     rawCamY = rawCamY + (focusY - rawCamY) * fx.koZoomWeight;
   }
 
-  const targetCamX = Math.max(halfW, Math.min(CANVAS_W - halfW, rawCamX));
-  const targetCamY = Math.max(halfH, Math.min(CANVAS_H - halfH, rawCamY));
+  const camX = Math.max(halfW, Math.min(CANVAS_W - halfW, rawCamX));
+  const minCamY = Math.min(CANVAS_H / 2, halfH);
+  const maxCamY = Math.max(CANVAS_H / 2, CANVAS_H - halfH);
+  const camY = Math.max(minCamY, Math.min(maxCamY, rawCamY));
+
+  return { camX, camY, zoom, isPortrait: false };
+}
+
+function updateCamera(fx: HitFxState, state: MatchState, logicalH = CANVAS_H): void {
+  const target = computeCameraTarget(state, fx, logicalH);
+  const koActive = !fx.reducedMotion && fx.koZoomWeight > 0.001 && fx.koLoser !== null;
+
+  const zoomLerp = koActive ? 0.52 : 0.12;
+  fx.camZoom += (target.zoom - fx.camZoom) * zoomLerp;
+  const maxZoom = target.isPortrait ? 2.0 : 1.65;
+  const zoom = Math.max(1.0, Math.min(maxZoom, fx.camZoom));
+
+  const halfW = CANVAS_W / (2 * zoom);
+  const halfH = logicalH / (2 * zoom);
 
   const posLerp = koActive ? 0.52 : 0.14;
-  fx.camX += (targetCamX - fx.camX) * posLerp;
-  fx.camY += (targetCamY - fx.camY) * posLerp;
+  fx.camX += (target.camX - fx.camX) * posLerp;
+  fx.camY += (target.camY - fx.camY) * posLerp;
+
   // Re-clamp after lerp so zoomed stage NEVER exposes blank edges
   fx.camX = Math.max(halfW, Math.min(CANVAS_W - halfW, fx.camX));
-  fx.camY = Math.max(halfH, Math.min(CANVAS_H - halfH, fx.camY));
+  if (target.isPortrait) {
+    const minCamY = -760 + halfH;
+    const maxCamY = 1150 - halfH;
+    fx.camY = minCamY <= maxCamY ? Math.max(minCamY, Math.min(maxCamY, fx.camY)) : 195;
+  } else {
+    const minCamY = Math.min(CANVAS_H / 2, halfH);
+    const maxCamY = Math.max(CANVAS_H / 2, CANVAS_H - halfH);
+    fx.camY = Math.max(minCamY, Math.min(maxCamY, fx.camY));
+  }
 }
 
 export function renderMatch(
@@ -1660,13 +1770,18 @@ export function renderMatch(
   fx?: HitFxState,
   hudOptions?: HudOptions,
 ): void {
-  if (fx) {
-    updateCamera(fx, state);
-  }
-
-  // Apply base HiDPI scale transform so all drawing uses fixed 800x450 logical coordinates
+  // Apply base HiDPI scale transform so all drawing uses 800 x logicalH logical coordinates
   const resScale =
     ctx.canvas && ctx.canvas.width > 0 ? ctx.canvas.width / CANVAS_W : 1;
+  const logicalH =
+    ctx.canvas && ctx.canvas.height > 0 && resScale > 0
+      ? ctx.canvas.height / resScale
+      : CANVAS_H;
+
+  if (fx) {
+    updateCamera(fx, state, logicalH);
+  }
+
   ctx.setTransform(resScale, 0, 0, resScale, 0, 0);
 
   ctx.save();
@@ -1681,31 +1796,40 @@ export function renderMatch(
     oy = fx.shakeMag * 0.35 * decay * Math.sin(progress * Math.PI * 6.5);
   }
 
+  const isPortrait = logicalH > 500;
   let effectiveCamX = CANVAS_W / 2;
-  let effectiveCamY = CANVAS_H / 2;
+  let effectiveCamY = logicalH / 2;
 
   if (fx) {
     const zoomKick = fx.reducedMotion ? 0 : fx.camZoomKick;
     const minShakeZoom =
       ox !== 0 || oy !== 0
-        ? 1 + Math.max((Math.abs(ox) * 2 + 2) / CANVAS_W, (Math.abs(oy) * 2 + 2) / CANVAS_H)
+        ? 1 + Math.max((Math.abs(ox) * 2 + 2) / CANVAS_W, (Math.abs(oy) * 2 + 2) / logicalH)
         : 1;
-    const effZoom = Math.max(minShakeZoom, Math.min(1.68, fx.camZoom + zoomKick));
+    const maxEffZoom = isPortrait ? 2.08 : 1.68;
+    const effZoom = Math.max(minShakeZoom, Math.min(maxEffZoom, fx.camZoom + zoomKick));
     fx.effectiveZoom = effZoom;
 
-    if (effZoom > 1.001 || ox !== 0 || oy !== 0) {
-      const halfW = CANVAS_W / (2 * effZoom);
-      const halfH = CANVAS_H / (2 * effZoom);
-      const padX = Math.abs(ox) / effZoom;
-      const padY = Math.abs(oy) / effZoom;
-      const minX = Math.min(CANVAS_W / 2, halfW + padX);
-      const maxX = Math.max(CANVAS_W / 2, CANVAS_W - halfW - padX);
+    const halfW = CANVAS_W / (2 * effZoom);
+    const halfH = logicalH / (2 * effZoom);
+    const padX = Math.abs(ox) / effZoom;
+    const padY = Math.abs(oy) / effZoom;
+    const minX = Math.min(CANVAS_W / 2, halfW + padX);
+    const maxX = Math.max(CANVAS_W / 2, CANVAS_W - halfW - padX);
+    effectiveCamX = Math.max(minX, Math.min(maxX, fx.camX));
+
+    if (isPortrait) {
+      const minY = -760 + halfH + padY;
+      const maxY = 1150 - halfH - padY;
+      effectiveCamY = minY <= maxY ? Math.max(minY, Math.min(maxY, fx.camY)) : 195;
+    } else {
       const minY = Math.min(CANVAS_H / 2, halfH + padY);
       const maxY = Math.max(CANVAS_H / 2, CANVAS_H - halfH - padY);
-      effectiveCamX = Math.max(minX, Math.min(maxX, fx.camX));
       effectiveCamY = Math.max(minY, Math.min(maxY, fx.camY));
+    }
 
-      ctx.translate(CANVAS_W / 2 + ox, CANVAS_H / 2 + oy);
+    if (effZoom > 1.001 || ox !== 0 || oy !== 0 || isPortrait || Math.abs(logicalH - CANVAS_H) > 1) {
+      ctx.translate(CANVAS_W / 2 + ox, logicalH / 2 + oy);
       ctx.scale(effZoom, effZoom);
       ctx.translate(-effectiveCamX, -effectiveCamY);
     }
@@ -1720,6 +1844,7 @@ export function renderMatch(
     reducedMotion: Boolean(fx?.reducedMotion),
     crowdJumpMs: fx ? fx.crowdJumpMs : 0,
     crowdCheerMs: fx ? fx.crowdCheerMs : 0,
+    logicalH,
   };
 
   drawNightMarketBackground(ctx, stageCtx);
@@ -1733,6 +1858,7 @@ export function renderMatch(
   const labelsOverlap =
     Math.abs(posA.sx - posB.sx) < 110 && Math.abs(posA.sy - posB.sy) < 18;
 
+  const p2OverheadLabel = hudOptions?.p2Label ?? 'P2';
   const drawOrder: Array<{
     side: Side;
     fighter: FighterState;
@@ -1744,7 +1870,7 @@ export function renderMatch(
     {
       side: 0,
       fighter: state.fighters[0],
-      label: '1P',
+      label: 'P1',
       labelOffsetY: 0,
       sheet: assets.sheets[0],
       flashing: Boolean(fx && fx.flashTicks[0] > 0),
@@ -1752,7 +1878,7 @@ export function renderMatch(
     {
       side: 1,
       fighter: state.fighters[1],
-      label: '2P',
+      label: p2OverheadLabel,
       labelOffsetY: labelsOverlap ? -18 : 0,
       sheet: assets.sheets[1],
       flashing: Boolean(fx && fx.flashTicks[1] > 0),
@@ -1760,6 +1886,7 @@ export function renderMatch(
   ];
   drawOrder.sort((a, b) => a.fighter.z - b.fighter.z);
 
+  const degraded = Boolean(hudOptions?.degraded);
   for (const item of drawOrder) {
     drawFighter(
       ctx,
@@ -1771,6 +1898,7 @@ export function renderMatch(
       fx?.recoils[item.side],
       fx?.bounces[item.side],
       fx?.koVisual && fx.koVisual.loser === item.side ? fx.koVisual : null,
+      degraded,
     );
   }
 
@@ -1785,8 +1913,10 @@ export function renderMatch(
   if (fx && !fx.reducedMotion && fx.screenFlashTicks > 0) {
     const alpha = (fx.screenFlashTicks / Math.max(1, fx.screenFlashMax)) * 0.22;
     ctx.fillStyle = `rgba(255, 248, 224, ${alpha.toFixed(3)})`;
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    ctx.fillRect(0, 0, CANVAS_W, logicalH);
   }
 
-  drawHud(ctx, state, hudOptions);
+  if (!hudOptions?.skipCanvasHud) {
+    drawHud(ctx, state, hudOptions);
+  }
 }

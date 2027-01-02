@@ -1,14 +1,17 @@
-import { SAMPLE_QR_HASH } from '../gen/generate.ts';
+import { SAMPLE_QR_HASH, signatureSlot } from '../gen/generate.ts';
 import { statsAtLevel, xpToNext } from '../gen/growth.ts';
 import { CHARACTERS, GROWTHS, MAX_LEVEL } from '../gen/registry.ts';
-import type { Fighter, OwnedFighter } from '../gen/types.ts';
+import type { CharacterId, Fighter, MoveSlot, OwnedFighter } from '../gen/types.ts';
 import {
   MAX_CPU_SKILL,
   MAX_PLAYER_CPU_SKILL,
+  MAX_TICKS,
+  TICKS_PER_SECOND,
   clampPlayerCpuSkill,
   cpuInput,
   createMatch,
   getSpecial,
+  getUsableSpecials,
   step,
 } from '../sim/index.ts';
 import type { Input, MatchState } from '../sim/index.ts';
@@ -26,14 +29,18 @@ import { CURVE_SHORT_LABELS, KIND_LABELS } from './labels.ts';
 import { classifyQrPayload, downloadCanvasPng, renderQrToCanvas } from './qrRender.ts';
 import {
   advanceAmbientTime,
-  computeCanvasResolution,
   createHitFxState,
   recordHitFx,
   renderMatch,
   tickHitFx,
 } from './render.ts';
 import type { FeedbackSettings, HitFxState, RenderAssets } from './render.ts';
-import { FrameRateMonitor, loadStageAssets, waitForStageAssets } from './stage.ts';
+import {
+  FrameRateMonitor,
+  computeViewportCanvasResolution,
+  loadStageAssets,
+  waitForStageAssets,
+} from './stage.ts';
 import {
   CameraQrScanner,
   decodeQrFromImageFile,
@@ -43,7 +50,12 @@ import { ApiClientError, ServerFighterSource } from './serverFighterSource.ts';
 import type { VerifiedChallengeCard } from './serverFighterSource.ts';
 import { loadFeedbackSettings, saveFeedbackSettings } from './settings.ts';
 import { PendingSettlementQueue, runMatchSettlement } from './settlement.ts';
-import { drawIdlePreview, loadCharacterSprite, loadEffects } from './sprites.ts';
+import {
+  drawIdlePreview,
+  drawPortraitPreview,
+  loadCharacterSprite,
+  loadEffects,
+} from './sprites.ts';
 import { TouchInput } from './touch.ts';
 
 type ViewId = 'home' | 'scan' | 'battle';
@@ -64,6 +76,52 @@ function formatCpuSkillLine(change: { old: number; new: number }): string {
     return `下一位對手會放水一點（對手強度 ${formatSkillLabel(change.old)} → ${formatSkillLabel(change.new)}）`;
   }
   return `對手強度 ${formatSkillLabel(change.new)}`;
+}
+
+function createSkillIconBadge(
+  characterId: CharacterId,
+  slot: MoveSlot,
+  sizePx = 28,
+): HTMLSpanElement {
+  const wrap = document.createElement('span');
+  wrap.className = 'skill-icon-badge';
+  wrap.style.width = `${sizePx}px`;
+  wrap.style.height = `${sizePx}px`;
+  const xPct = (slot / 5) * 100;
+  const yPct = (characterId / 6) * 100;
+  wrap.style.backgroundImage = "url('./ui/icons.webp')";
+  wrap.style.backgroundSize = '600% 700%';
+  wrap.style.backgroundPosition = `${xPct}% ${yPct}%`;
+  const sp = getSpecial(characterId, slot);
+  wrap.title = `${sp.name}（${KIND_LABELS[sp.kind]}）`;
+  wrap.setAttribute('aria-hidden', 'true');
+  return wrap;
+}
+
+function renderSignatureMoveRow(
+  container: HTMLElement,
+  fighter: Pick<Fighter, 'characterId' | 'moves' | 'base'>,
+  showCommand = true,
+): void {
+  const slot = signatureSlot(fighter);
+  const sp = getSpecial(fighter.characterId, slot);
+  container.innerHTML = '';
+  const row = document.createElement('div');
+  row.className = 'sig-move-row';
+  const icon = createSkillIconBadge(fighter.characterId, slot, 32);
+  const text = document.createElement('div');
+  const title = document.createElement('div');
+  title.innerHTML = `<strong>絕招：${sp.name}</strong>（${KIND_LABELS[sp.kind]}，冷卻 ${sp.cooldownSec}s）`;
+  text.appendChild(title);
+  if (showCommand) {
+    const cmd = document.createElement('div');
+    cmd.style.fontSize = '12px';
+    cmd.style.color = '#94a3b8';
+    cmd.textContent = '指令：單鍵絕招（U / R 或觸控絕招鍵）或 防+攻';
+    text.appendChild(cmd);
+  }
+  row.append(icon, text);
+  container.appendChild(row);
 }
 
 function drawFighterThumb(canvas: HTMLCanvasElement, fighter: Fighter, cssW: number, cssH: number): void {
@@ -162,7 +220,39 @@ async function main(): Promise<void> {
   const qrExportCopy = document.getElementById('qr-export-copy') as HTMLButtonElement;
   const qrExportClose = document.getElementById('qr-export-close') as HTMLButtonElement;
   const qrExportMsg = document.getElementById('qr-export-msg') as HTMLElement;
-  const btnExitBattle = document.getElementById('btn-exit-battle') as HTMLButtonElement;
+
+  // Unified Battle HUD, Winner Banner & Pause Modal elements
+  const hudP1Portrait = document.getElementById('hud-p1-portrait') as HTMLCanvasElement;
+  const hudP1Tag = document.getElementById('hud-p1-tag') as HTMLElement;
+  const hudP1Name = document.getElementById('hud-p1-name') as HTMLElement;
+  const hudP1Lv = document.getElementById('hud-p1-lv') as HTMLElement;
+  const hudP1HpGhost = document.getElementById('hud-p1-hp-ghost') as HTMLElement;
+  const hudP1HpFill = document.getElementById('hud-p1-hp-fill') as HTMLElement;
+  const hudP1HpText = document.getElementById('hud-p1-hp-text') as HTMLElement;
+  const hudP1SpTrack = document.getElementById('hud-p1-sp-track') as HTMLElement;
+  const hudP1SpFill = document.getElementById('hud-p1-sp-fill') as HTMLElement;
+  const hudP1SpText = document.getElementById('hud-p1-sp-text') as HTMLElement;
+
+  const hudP2Portrait = document.getElementById('hud-p2-portrait') as HTMLCanvasElement;
+  const hudP2Tag = document.getElementById('hud-p2-tag') as HTMLElement;
+  const hudP2Name = document.getElementById('hud-p2-name') as HTMLElement;
+  const hudP2Lv = document.getElementById('hud-p2-lv') as HTMLElement;
+  const hudP2HpGhost = document.getElementById('hud-p2-hp-ghost') as HTMLElement;
+  const hudP2HpFill = document.getElementById('hud-p2-hp-fill') as HTMLElement;
+  const hudP2HpText = document.getElementById('hud-p2-hp-text') as HTMLElement;
+  const hudP2SpTrack = document.getElementById('hud-p2-sp-track') as HTMLElement;
+  const hudP2SpFill = document.getElementById('hud-p2-sp-fill') as HTMLElement;
+  const hudP2SpText = document.getElementById('hud-p2-sp-text') as HTMLElement;
+
+  const hudTimer = document.getElementById('hud-timer') as HTMLElement;
+  const btnHudSfx = document.getElementById('btn-hud-sfx') as HTMLButtonElement;
+  const btnHudPause = document.getElementById('btn-hud-pause') as HTMLButtonElement;
+  const winnerBanner = document.getElementById('winner-banner') as HTMLElement;
+  const winnerBannerTitle = document.getElementById('winner-banner-title') as HTMLElement;
+  const winnerBannerSub = document.getElementById('winner-banner-sub') as HTMLElement;
+  const pauseModal = document.getElementById('pause-modal') as HTMLElement;
+  const btnPauseResume = document.getElementById('btn-pause-resume') as HTMLButtonElement;
+  const btnPauseExit = document.getElementById('btn-pause-exit') as HTMLButtonElement;
 
   // Scanner elements
   const btnStartCam = document.getElementById('btn-start-cam') as HTMLButtonElement;
@@ -239,9 +329,11 @@ async function main(): Promise<void> {
   const sound = new SoundEngine();
 
   function syncCanvasResolution(): void {
-    const cssW = canvas.clientWidth || 800;
+    const rect = canvas.getBoundingClientRect();
+    const cssW = rect.width || canvas.clientWidth || 800;
+    const cssH = rect.height || canvas.clientHeight || 450;
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const target = computeCanvasResolution(cssW, dpr, fpsMonitor.isDegraded());
+    const target = computeViewportCanvasResolution(cssW, cssH, dpr, fpsMonitor.isDegraded());
     if (canvas.width !== target.width || canvas.height !== target.height) {
       canvas.width = target.width;
       canvas.height = target.height;
@@ -250,11 +342,127 @@ async function main(): Promise<void> {
   window.addEventListener('resize', syncCanvasResolution);
   window.addEventListener('orientationchange', syncCanvasResolution);
   document.addEventListener('fullscreenchange', syncCanvasResolution);
+
+  // Probe optional skill icon sheet so buttons cleanly switch from text fallback to icons
+  if (typeof Image !== 'undefined') {
+    const iconProbe = new Image();
+    iconProbe.onload = () => {
+      if (iconProbe.naturalWidth > 0) {
+        document.body.classList.add('icons-loaded');
+      }
+    };
+    iconProbe.src = './ui/icons.webp';
+  }
+
+  let isPaused = false;
+  const hpGhostRatio: [number, number] = [1, 1];
+
+  const SFX_ON_SVG =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9.5 9.5 0 0 1 0 14"/></svg>';
+  const SFX_OFF_SVG =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
+
+  function updateSfxButtonUi(): void {
+    const enabled = feedbackSettings.sfx ?? true;
+    btnHudSfx.innerHTML = enabled ? SFX_ON_SVG : SFX_OFF_SVG;
+    btnHudSfx.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+  }
+
+  function setPaused(paused: boolean): void {
+    if (paused && (activeView !== 'battle' || matchState === null || matchState.winner !== null)) {
+      return;
+    }
+    isPaused = paused;
+    pauseModal.classList.toggle('visible', paused);
+    if (paused) {
+      keyboard.clear();
+      touch.clear();
+      sound.suspend();
+    } else {
+      lastTime = performance.now();
+    }
+  }
+
+  function updateBattleHud(state: MatchState, dtMs: number, bannerReady: boolean): void {
+    const [fA, fB] = state.fighters;
+    const charA = CHARACTERS[fA.characterId];
+    const charB = CHARACTERS[fB.characterId];
+
+    hudP1Tag.textContent = 'P1';
+    hudP2Tag.textContent = activeMode === 'cpu' ? 'CPU' : 'P2';
+    const shortA = charA.name.replace(/（[^）]*）/, '').trim();
+    const shortB = charB.name.replace(/（[^）]*）/, '').trim();
+    hudP1Name.textContent = shortA;
+    hudP1Lv.textContent = `Lv.${fA.level}`;
+    hudP2Name.textContent = shortB;
+    hudP2Lv.textContent = `Lv.${fB.level}`;
+
+    const ratioA = fA.maxHp > 0 ? Math.max(0, Math.min(1, fA.hp / fA.maxHp)) : 0;
+    const ratioB = fB.maxHp > 0 ? Math.max(0, Math.min(1, fB.hp / fB.maxHp)) : 0;
+
+    // Delayed damage ghost bar smoothly catches up to real HP
+    const decay = Math.max(0, dtMs) * 0.00045;
+    hpGhostRatio[0] =
+      hpGhostRatio[0] > ratioA ? Math.max(ratioA, hpGhostRatio[0] - decay) : ratioA;
+    hpGhostRatio[1] =
+      hpGhostRatio[1] > ratioB ? Math.max(ratioB, hpGhostRatio[1] - decay) : ratioB;
+
+    hudP1HpFill.style.width = `${(ratioA * 100).toFixed(2)}%`;
+    hudP1HpGhost.style.width = `${(hpGhostRatio[0] * 100).toFixed(2)}%`;
+    hudP1HpText.textContent = `${fA.hp} / ${fA.maxHp}`;
+
+    hudP2HpFill.style.width = `${(ratioB * 100).toFixed(2)}%`;
+    hudP2HpGhost.style.width = `${(hpGhostRatio[1] * 100).toFixed(2)}%`;
+    hudP2HpText.textContent = `${fB.hp} / ${fB.maxHp}`;
+
+    const updateSp = (
+      f: typeof fA,
+      trackEl: HTMLElement,
+      fillEl: HTMLElement,
+      textEl: HTMLElement,
+    ): void => {
+      const usable = getUsableSpecials(f, state.singleSpecial);
+      const item = usable[0];
+      if (!item) return;
+      const maxCd = Math.max(1, Math.round(item.spec.cooldownSec * TICKS_PER_SECOND));
+      const ready = item.cooldown <= 0;
+      const pct = ready ? 100 : Math.max(0, Math.min(100, (1 - item.cooldown / maxCd) * 100));
+      fillEl.style.width = `${pct.toFixed(1)}%`;
+      trackEl.classList.toggle('ready', ready);
+      textEl.textContent = ready
+        ? '絕招 可用'
+        : `${(item.cooldown / TICKS_PER_SECOND).toFixed(1)}s`;
+    };
+    updateSp(fA, hudP1SpTrack, hudP1SpFill, hudP1SpText);
+    updateSp(fB, hudP2SpTrack, hudP2SpFill, hudP2SpText);
+
+    const remainingTicks = Math.max(0, MAX_TICKS - state.tick);
+    const seconds = Math.ceil(remainingTicks / TICKS_PER_SECOND);
+    hudTimer.textContent = String(seconds).padStart(2, '0');
+    hudTimer.classList.toggle('urgent', seconds <= 10);
+
+    const settlementShown = settlementPanel.classList.contains('visible');
+    if (state.winner !== null && bannerReady && !settlementShown) {
+      let title = '平手 DRAW';
+      if (state.winner === 0) title = `P1 ${charA.name} 獲勝！`;
+      if (state.winner === 1) {
+        title = `${activeMode === 'cpu' ? 'CPU' : 'P2'} ${charB.name} 獲勝！`;
+      }
+      const reasonText = state.endReason === 'timeout' ? '時間到（HP 比例判定）' : 'KO';
+      winnerBannerTitle.textContent = title;
+      winnerBannerSub.textContent = `${reasonText} — 點「再戰一場」繼續挑戰`;
+      winnerBanner.classList.add('visible');
+    } else {
+      winnerBanner.classList.remove('visible');
+    }
+  }
+
   sound.setEnabled(feedbackSettings.sfx ?? true);
   optSfx.checked = feedbackSettings.sfx ?? true;
   optBlood.checked = feedbackSettings.bloodFx ?? true;
   optShake.checked = feedbackSettings.screenShake;
   optVibrate.checked = feedbackSettings.haptics;
+  updateSfxButtonUi();
 
   const unlockAudioOnce = (): void => {
     sound.unlock();
@@ -266,6 +474,9 @@ async function main(): Promise<void> {
     fpsMonitor.onVisibilityBreak();
     if (document.hidden) {
       sound.suspend();
+      if (activeView === 'battle' && matchState !== null && matchState.winner === null) {
+        setPaused(true);
+      }
     }
   });
   let activeMode: GameMode = 'cpu';
@@ -395,6 +606,13 @@ async function main(): Promise<void> {
     challengePreviewCard.style.display = 'none';
   }
 
+  function formatFighterOptionLabel(f: OwnedFighter): string {
+    const fch = CHARACTERS[f.characterId];
+    const shortName = fch.name.replace(/（[^）]*）/, '').trim();
+    const sigSp = getSpecial(f.characterId, signatureSlot(f));
+    return `${shortName} Lv.${f.level}・${sigSp.name} (色#${f.paletteId})`;
+  }
+
   function renderChallengePreview(raw: string, verified: VerifiedChallengeCard): void {
     pendingChallengeCard = { raw, verified };
     challengePreviewCard.style.display = 'block';
@@ -406,20 +624,13 @@ async function main(): Promise<void> {
     challengePreviewName.textContent = `挑戰對手：${ch.name} Lv.${verified.level}`;
     challengePreviewMeta.textContent = `定位：${ch.role} ｜ 配色 #${verified.fighter.paletteId} ｜ 成長：${gr.name}`;
     challengePreviewStats.textContent = `HP ${st.hp} / ATK ${st.atk} / DEF ${st.def}`;
-    const cmds = ['防+前+攻', '防+上+攻', '防+下+攻'] as const;
-    challengePreviewMoves.innerHTML = verified.fighter.moves
-      .map((slot, idx) => {
-        const sp = getSpecial(verified.fighter.characterId, slot);
-        return `<div><strong>${cmds[idx]}</strong> ${sp.name}（${KIND_LABELS[sp.kind]}，冷卻 ${sp.cooldownSec}s）</div>`;
-      })
-      .join('');
+    renderSignatureMoveRow(challengePreviewMoves, verified.fighter, false);
 
     challengePickP1.innerHTML = '';
     for (const f of collection) {
-      const fch = CHARACTERS[f.characterId];
       const opt = document.createElement('option');
       opt.value = f.id;
-      opt.textContent = `${fch.name} Lv.${f.level} (色#${f.paletteId})`;
+      opt.textContent = formatFighterOptionLabel(f);
       challengePickP1.appendChild(opt);
     }
     if (selectedId && collection.some((f) => f.id === selectedId)) {
@@ -439,6 +650,8 @@ async function main(): Promise<void> {
       if (combatClock.isKoActive()) {
         combatClock.skipKo(true);
       }
+      setPaused(false);
+      winnerBanner.classList.remove('visible');
       settlementPanel.classList.remove('visible');
       setInBattleClass(false);
       sound.suspend();
@@ -486,13 +699,7 @@ async function main(): Promise<void> {
       detailXpFill.style.width = `${Math.min(100, Math.round((f.xp / need) * 100))}%`;
     }
 
-    const cmds = ['防+前+攻', '防+上+攻', '防+下+攻'] as const;
-    detailMoves.innerHTML = f.moves
-      .map((slot, idx) => {
-        const sp = getSpecial(f.characterId, slot);
-        return `<div><strong>${cmds[idx]}</strong> ${sp.name}（${KIND_LABELS[sp.kind]}，冷卻 ${sp.cooldownSec}s）</div>`;
-      })
-      .join('');
+    renderSignatureMoveRow(detailMoves, f, true);
   }
 
   function renderCollection(): void {
@@ -525,6 +732,15 @@ async function main(): Promise<void> {
       sub.style.color = '#94a3b8';
       sub.textContent = `色#${f.paletteId} · ${GROWTHS[f.growthId].name}`;
 
+      const sig = signatureSlot(f);
+      const sigSp = getSpecial(f.characterId, sig);
+      const sigBadge = document.createElement('div');
+      sigBadge.className = 'card-sig-badge';
+      sigBadge.append(createSkillIconBadge(f.characterId, sig, 20));
+      const sigText = document.createElement('span');
+      sigText.textContent = `絕招：${sigSp.name}（${KIND_LABELS[sigSp.kind]}）`;
+      sigBadge.append(sigText);
+
       const bar = document.createElement('div');
       bar.className = 'xp-bar';
       const fill = document.createElement('div');
@@ -532,7 +748,7 @@ async function main(): Promise<void> {
       fill.style.width = `${pct}%`;
       bar.appendChild(fill);
 
-      card.append(thumb, title, sub, bar);
+      card.append(thumb, title, sub, sigBadge, bar);
       card.addEventListener('click', () => {
         selectedId = f.id;
         renderCollection();
@@ -555,8 +771,7 @@ async function main(): Promise<void> {
     pickP2.innerHTML = '';
 
     for (const f of collection) {
-      const ch = CHARACTERS[f.characterId];
-      const label = `${ch.name} Lv.${f.level} (色#${f.paletteId})`;
+      const label = formatFighterOptionLabel(f);
       const o1 = document.createElement('option');
       o1.value = f.id;
       o1.textContent = label;
@@ -603,9 +818,10 @@ async function main(): Promise<void> {
       clearNetworkError();
       await refreshCollection();
       const ch = CHARACTERS[fighter.characterId];
+      const sigSp = getSpecial(fighter.characterId, signatureSlot(fighter));
       const msg = isNew
-        ? `獲得新格鬥家：${ch.name}（色#${fighter.paletteId}）！`
-        : `此 QRCode 已記錄：${ch.name} Lv.${fighter.level}（未重複扣次）。`;
+        ? `獲得新格鬥家：${ch.name}（色#${fighter.paletteId}）！抽到絕招【${sigSp.name}（${KIND_LABELS[sigSp.kind]}）】！`
+        : `此 QRCode 已記錄：${ch.name} Lv.${fighter.level} ｜ 絕招【${sigSp.name}（${KIND_LABELS[sigSp.kind]}）】（未重複扣次）。`;
       setScanStatus(msg, 'ok');
       showHomeNotice(msg);
       switchView('home');
@@ -707,6 +923,7 @@ async function main(): Promise<void> {
     let p1Config = { fighter: p1, level: rule === 'fair' ? 15 : p1.level };
     let p2Config = { fighter: p1, level: rule === 'fair' ? 15 : p1.level };
     let seed = matchSeed;
+    let useSingleSpecial = true;
 
     if (mode === 'pvp') {
       const p2 = collection.find((f) => f.id === pickP2.value) ?? p1;
@@ -721,6 +938,7 @@ async function main(): Promise<void> {
           typeof started.cpuSkill === 'number'
             ? clampPlayerCpuSkill(started.cpuSkill)
             : MAX_CPU_SKILL;
+        useSingleSpecial = started.singleSpecial === true;
         seed = started.seed;
         p1Config = { fighter: started.fighters[0].fighter as OwnedFighter, level: started.fighters[0].level };
         p2Config = { fighter: started.fighters[1].fighter as OwnedFighter, level: started.fighters[1].level };
@@ -750,6 +968,10 @@ async function main(): Promise<void> {
 
     arenaWrap.style.display = 'flex';
     setInBattleClass(true);
+    setPaused(false);
+    winnerBanner.classList.remove('visible');
+    hpGhostRatio[0] = 1;
+    hpGhostRatio[1] = 1;
     combatClock.reset();
     fpsMonitor.reset();
     syncCanvasResolution();
@@ -759,8 +981,11 @@ async function main(): Promise<void> {
     matchState = createMatch({
       fighters: [p1Config, p2Config],
       seed,
+      singleSpecial: useSingleSpecial,
     });
     matchSeed += 1;
+    touch.updateSpecialLabels(matchState.fighters[0], matchState.singleSpecial);
+    updateBattleHud(matchState, 0, false);
     renderPendingSettlementBanner();
 
     // Request fullscreen on mobile/touch viewports when available (non-blocking)
@@ -770,18 +995,26 @@ async function main(): Promise<void> {
 
     controlsHint.textContent =
       mode === 'cpu'
-        ? '1P：方向鍵/虛擬鍵移動（雙擊跑）、J 攻、K 跳、L 防；特技：防+前/上/下+攻'
-        : '1P：WASD + F/G/H ｜ 2P：方向鍵 + J/K/L ｜ 特技：防+前/上/下+攻';
+        ? '1P：方向鍵/虛擬鍵移動（雙擊跑）、J 攻、K 跳、L 防、U 絕招（或 防+攻）'
+        : '1P：WASD + F/G/H + R 絕招 ｜ 2P：方向鍵 + J/K/L + U 絕招（皆支援 防+攻）';
 
     assets.sheets = [null, null];
+    const p1PortraitCtx = hudP1Portrait.getContext('2d');
+    p1PortraitCtx?.clearRect(0, 0, hudP1Portrait.width, hudP1Portrait.height);
+    const p2PortraitCtx = hudP2Portrait.getContext('2d');
+    p2PortraitCtx?.clearRect(0, 0, hudP2Portrait.width, hudP2Portrait.height);
     void loadCharacterSprite(p1Config.fighter.characterId, p1Config.fighter.paletteId)
       .then((s) => {
+        if (startGen !== matchGeneration) return;
         assets.sheets[0] = s;
+        drawPortraitPreview(hudP1Portrait, s, 56);
       })
       .catch(() => {});
     void loadCharacterSprite(p2Config.fighter.characterId, p2Config.fighter.paletteId)
       .then((s) => {
+        if (startGen !== matchGeneration) return;
         assets.sheets[1] = s;
+        drawPortraitPreview(hudP2Portrait, s, 56);
       })
       .catch(() => {});
   }
@@ -799,11 +1032,12 @@ async function main(): Promise<void> {
 
     const charA = CHARACTERS[state.fighters[0].characterId];
     const charB = CHARACTERS[state.fighters[1].characterId];
+    const p2Tag = activeMode === 'cpu' ? 'CPU' : 'P2';
     const winnerText =
       state.winner === 0
-        ? `1P ${charA.name} 獲勝！`
+        ? `P1 ${charA.name} 獲勝！`
         : state.winner === 1
-          ? `2P ${charB.name} 獲勝！`
+          ? `${p2Tag} ${charB.name} 獲勝！`
           : '平手！';
     const outcome: BattleOutcome =
       state.winner === 0 ? 'win' : state.winner === 1 ? 'loss' : 'draw';
@@ -919,12 +1153,37 @@ async function main(): Promise<void> {
     feedbackSettings.screenShake = optShake.checked;
     feedbackSettings.haptics = optVibrate.checked;
     sound.setEnabled(optSfx.checked);
+    updateSfxButtonUi();
     saveFeedbackSettings(feedbackSettings);
   };
   optSfx.addEventListener('change', syncSettings);
   optBlood.addEventListener('change', syncSettings);
   optShake.addEventListener('change', syncSettings);
   optVibrate.addEventListener('change', syncSettings);
+
+  btnHudSfx.addEventListener('click', () => {
+    optSfx.checked = !optSfx.checked;
+    syncSettings();
+  });
+  btnHudPause.addEventListener('click', () => {
+    setPaused(!isPaused);
+  });
+  btnPauseResume.addEventListener('click', () => {
+    setPaused(false);
+  });
+  btnPauseExit.addEventListener('click', () => {
+    setPaused(false);
+    matchGeneration += 1;
+    combatClock.reset();
+    pendingSettlementReveal = false;
+    winnerBanner.classList.remove('visible');
+    settlementPanel.classList.remove('visible');
+    matchState = null;
+    arenaWrap.style.display = 'none';
+    setInBattleClass(false);
+    sound.suspend();
+    renderPendingSettlementBanner();
+  });
 
   detailBattleBtn.addEventListener('click', () => {
     switchView('battle');
@@ -1021,18 +1280,6 @@ async function main(): Promise<void> {
     }
   });
 
-  btnExitBattle.addEventListener('click', () => {
-    matchGeneration += 1;
-    combatClock.reset();
-    pendingSettlementReveal = false;
-    settlementPanel.classList.remove('visible');
-    matchState = null;
-    arenaWrap.style.display = 'none';
-    setInBattleClass(false);
-    sound.suspend();
-    renderPendingSettlementBanner();
-  });
-
   // Allow skipping KO finish slowmo after 900ms lockout by tapping canvas, touch Attack, or fresh Attack keydown
   const trySkipKo = (): void => {
     if (activeView === 'battle' && matchState !== null && combatClock.isKoActive()) {
@@ -1044,6 +1291,10 @@ async function main(): Promise<void> {
     .querySelector<HTMLElement>('[data-touch-btn="attack"]')
     ?.addEventListener('pointerdown', trySkipKo);
   window.addEventListener('keydown', (e) => {
+    if (!e.repeat && e.code === 'Escape' && activeView === 'battle' && matchState !== null && matchState.winner === null) {
+      setPaused(!isPaused);
+      return;
+    }
     if (!e.repeat && (e.code === 'KeyJ' || e.code === 'KeyF')) {
       trySkipKo();
     }
@@ -1149,6 +1400,19 @@ async function main(): Promise<void> {
     lastTime = now;
 
     if (activeView === 'battle' && matchState !== null) {
+      if (isPaused) {
+        renderMatch(ctx, matchState, assets, hitFx, {
+          canvasCssWidth: canvas.clientWidth || 800,
+          touchControlsVisible: getComputedStyle(touchControlsEl).display !== 'none',
+          showWinnerBanner: false,
+          degraded: fpsMonitor.isDegraded(),
+          skipCanvasHud: true,
+          p2Label: activeMode === 'cpu' ? 'CPU' : 'P2',
+        });
+        requestAnimationFrame(loop);
+        return;
+      }
+
       if (!document.hidden && fpsMonitor.recordFrame(rawDt)) {
         syncCanvasResolution();
       }
@@ -1164,6 +1428,7 @@ async function main(): Promise<void> {
             matchState.fighters[0].facing,
             matchState.fighters[0],
             kbA,
+            matchState.singleSpecial,
           );
           if (activeMode === 'cpu') {
             recordedInputs.push(inA);
@@ -1200,13 +1465,13 @@ async function main(): Promise<void> {
             void settleBattleIfNeeded(matchState);
           }
 
-          touch.updateSpecialLabels(matchState.fighters[0]);
+          touch.updateSpecialLabels(matchState.fighters[0], matchState.singleSpecial);
 
           // Freeze immediately on impact or match end so hitstop / KO sequence starts cleanly
           if (matchState.winner !== null || hitstopMs > 0) break;
         } else {
           matchState = step(matchState, [0, 0]);
-          touch.updateSpecialLabels(matchState.fighters[0]);
+          touch.updateSpecialLabels(matchState.fighters[0], matchState.singleSpecial);
         }
       }
 
@@ -1224,11 +1489,16 @@ async function main(): Promise<void> {
       hitFx.koLoser = plan.koLoser;
       hitFx.reducedMotion = Boolean(effSettings.reducedMotion);
 
+      updateBattleHud(matchState, frameDt, bannerReady);
+
       const touchVisible = getComputedStyle(touchControlsEl).display !== 'none';
       renderMatch(ctx, matchState, assets, hitFx, {
         canvasCssWidth: canvas.clientWidth || 800,
         touchControlsVisible: touchVisible,
         showWinnerBanner: bannerReady,
+        degraded: fpsMonitor.isDegraded(),
+        skipCanvasHud: true,
+        p2Label: activeMode === 'cpu' ? 'CPU' : 'P2',
       });
     }
 

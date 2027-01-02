@@ -12,6 +12,7 @@ import {
   PALETTE_COUNT,
   generateFighter,
   qrHash,
+  signatureSlot,
   statsAtLevel,
   xpToNext,
 } from './index.ts';
@@ -318,6 +319,36 @@ describe('large-scale statistical distribution & budget invariant', () => {
     for (const count of growthCounts) {
       expect(count).toBeGreaterThan(expectedGrowth * 0.9);
       expect(count).toBeLessThan(expectedGrowth * 1.1);
+    }
+  });
+
+  it('distributes signatureSlot evenly (12%–21% per move for every character across >=6000 hashes) and is deterministic', () => {
+    const N = 7200;
+    const secret = 'sig-slot-dist-secret';
+    const perCharSlot: number[][] = Array.from({ length: CHARACTER_COUNT }, () =>
+      new Array<number>(6).fill(0),
+    );
+    const perCharTotal = new Array<number>(CHARACTER_COUNT).fill(0);
+
+    for (let i = 0; i < N; i += 1) {
+      const f = generateFighter(qrHash(`sig-qr-${i}`), secret);
+      const slot = signatureSlot(f);
+      // Deterministic & matches exact formula
+      expect(slot).toBe(signatureSlot(f));
+      expect(slot).toBe(f.moves[(f.base.hp + f.base.atk + f.base.def) % 3]);
+      expect(f.moves).toContain(slot);
+      perCharSlot[f.characterId]![slot]! += 1;
+      perCharTotal[f.characterId]! += 1;
+    }
+
+    for (let c = 0; c < CHARACTER_COUNT; c += 1) {
+      const total = perCharTotal[c]!;
+      expect(total).toBeGreaterThan(900);
+      for (let s = 0; s < 6; s += 1) {
+        const share = perCharSlot[c]![s]! / total;
+        expect(share, `char ${c} slot ${s} share=${(share * 100).toFixed(1)}%`).toBeGreaterThanOrEqual(0.12);
+        expect(share, `char ${c} slot ${s} share=${(share * 100).toFixed(1)}%`).toBeLessThanOrEqual(0.21);
+      }
     }
   });
 });

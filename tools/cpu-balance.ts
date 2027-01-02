@@ -1,4 +1,6 @@
 import { generateFighter, qrHash } from '../src/gen/generate.ts';
+import { CHARACTERS } from '../src/gen/registry.ts';
+import type { CharacterId, Fighter, MoveSlot, MoveTriple } from '../src/gen/types.ts';
 import {
   ACTIONS,
   INPUT_ATTACK,
@@ -7,12 +9,13 @@ import {
   INPUT_LEFT,
   INPUT_RIGHT,
   INPUT_UP,
-  MAX_CPU_SKILL,
+  MAX_PLAYER_CPU_SKILL,
   MAX_TICKS,
   TICKS_PER_SECOND,
   cpuInput,
   createMatch,
   getSpecial,
+  getUsableSpecials,
   step,
 } from '../src/sim/index.ts';
 import type { Input, MatchState } from '../src/sim/index.ts';
@@ -36,7 +39,10 @@ function botBucketRand(state: MatchState, bucket: number, salt: number): number 
   return mix32((mSalt ^ Math.imul(bucket + 1, 0x9e3779b1) ^ salt) >>> 0);
 }
 
-function specialInput(idx: 0 | 1 | 2, facing: 1 | -1): Input {
+function specialInput(idx: 0 | 1 | 2, facing: 1 | -1, singleSpecial?: boolean): Input {
+  if (singleSpecial) {
+    return INPUT_DEFEND | INPUT_ATTACK;
+  }
   const dirBit =
     idx === 0 ? (facing === 1 ? INPUT_RIGHT : INPUT_LEFT) : idx === 1 ? INPUT_UP : INPUT_DOWN;
   return INPUT_DEFEND | dirBit | INPUT_ATTACK;
@@ -44,9 +50,6 @@ function specialInput(idx: 0 | 1 | 2, facing: 1 | -1): Input {
 
 /**
  * Simulated player bots for deterministic CPU difficulty balancing.
- * - novice: walks toward opponent, attacks roughly every 20 ticks, never defends or uses specials, idles 30% of the time.
- * - casual: idles less (~12%), occasionally defends and uses specials, attacks faster (~10 ticks).
- * - idle: stands completely still (0 input).
  */
 export function simulatedPlayerInput(state: MatchState, kind: BotKind): Input {
   if (state.winner !== null || kind === 'idle') return 0;
@@ -61,7 +64,6 @@ export function simulatedPlayerInput(state: MatchState, kind: BotKind): Input {
   const facingOpp = (dx >= 0 && me.facing === 1) || (dx <= 0 && me.facing === -1);
 
   if (kind === 'novice') {
-    // 30% idle in 30-tick (0.5s) buckets, fixed 20-tick reaction/attack cadence
     const idleBucket = Math.floor(state.tick / 30);
     if (botBucketRand(state, idleBucket, 0x101) % 100 < 30) {
       return 0;
@@ -99,7 +101,7 @@ export function simulatedPlayerInput(state: MatchState, kind: BotKind): Input {
     return INPUT_DEFEND;
   }
 
-  // Occasionally use a special when off cooldown
+  // Occasionally use available special(s) when off cooldown
   if (
     me.y === 0 &&
     (me.action === 'idle' || me.action === 'walk') &&
@@ -108,25 +110,26 @@ export function simulatedPlayerInput(state: MatchState, kind: BotKind): Input {
   ) {
     const roll = botBucketRand(state, Math.floor(state.tick / 45), 0x404) % 100;
     if (roll < 35) {
-      for (const idx of [0, 1, 2] as const) {
-        if (me.cooldowns[idx] > 0) continue;
-        const sp = getSpecial(me.characterId, me.moves[idx]);
-        if (sp.kind === 'heal' && me.hp * 100 < me.maxHp * 70 && me.healUses[idx] < (sp.uses ?? 2)) {
-          return specialInput(idx, me.facing);
+      const single = state.singleSpecial === true;
+      for (const item of getUsableSpecials(me, single)) {
+        if (item.cooldown > 0) continue;
+        const sp = item.spec;
+        if (sp.kind === 'heal' && me.hp * 100 < me.maxHp * 70 && item.healUses < (sp.uses ?? 2)) {
+          return specialInput(item.equippedIdx, me.facing, single);
         }
         if (sp.kind === 'shield' && me.shieldTicks === 0 && absDx < 18000) {
-          return specialInput(idx, me.facing);
+          return specialInput(item.equippedIdx, me.facing, single);
         }
         if (!facingOpp || oppSpec.invincible) continue;
         if (sp.kind === 'projectile' && absDx >= 8000 && absDx <= 32000 && absDz <= 1800) {
-          return specialInput(idx, me.facing);
+          return specialInput(item.equippedIdx, me.facing, single);
         }
         if (
           (sp.kind === 'melee' || sp.kind === 'area' || sp.kind === 'grab' || sp.kind === 'lunge') &&
           absDx <= 11000 &&
           absDz <= 1500
         ) {
-          return specialInput(idx, me.facing);
+          return specialInput(item.equippedIdx, me.facing, single);
         }
       }
     }
@@ -184,6 +187,7 @@ export function benchmarkSkill(
         { fighter: fB, level: 1 },
       ],
       seed: 1000 + m * 31 + skill * 7,
+      singleSpecial: true,
     });
 
     let prevCpuSeq = state.fighters[1].attackSeq;
@@ -233,6 +237,86 @@ export function benchmarkSkill(
   };
 }
 
+function makeFixedSlotFighter(characterId: CharacterId, slot: MoveSlot): Fighter {
+  const pool: MoveSlot[] = [0, 1, 2, 3, 4, 5];
+  const others = pool.filter((s) => s !== slot).slice(0, 2);
+  const moves = [slot, others[0]!, others[1]!].sort((a, b) => a - b) as MoveTriple;
+  const targetIdx = moves.indexOf(slot);
+  // Choose base.hp so (hp + atk + def) % 3 === targetIdx while keeping neutral 1000/100/100 stats
+  const hp = 1000 + targetIdx; // 1000+100+100=1200 (%3===0), +targetIdx -> %3===targetIdx
+  return {
+    ruleVersion: 'v1',
+    characterId,
+    paletteId: 0,
+    moves,
+    base: { hp, atk: 100, def: 100 },
+    growthId: 0,
+  };
+}
+
+function runCpuMirror(fA: Fighter, fB: Fighter, seed: number): 0 | 1 | 'draw' {
+  let state = createMatch({
+    fighters: [
+      { fighter: fA, level: 15 },
+      { fighter: fB, level: 15 },
+    ],
+    seed,
+    singleSpecial: true,
+  });
+  while (state.winner === null && state.tick < MAX_TICKS) {
+    const inA = cpuInput(state, 0, 9);
+    const inB = cpuInput(state, 1, 9);
+    state = step(state, [inA, inB]);
+  }
+  return state.winner ?? 'draw';
+}
+
+export function benchmarkSignatureBalance(): string {
+  const lines = [
+    '=== Single-Special Balance (Lv.15, CPU skill 9 vs 9, neutral stats) ===',
+    '| Char  | Slot | Move     | SameChar Win% | Overall Win% |',
+    '|-------|-----:|----------|--------------:|-------------:|',
+  ];
+
+  const allFighters: Array<{ cid: CharacterId; slot: MoveSlot; fighter: Fighter }> = [];
+  for (const cid of [0, 1, 2, 3, 4, 5] as CharacterId[]) {
+    for (const slot of [0, 1, 2, 3, 4, 5] as MoveSlot[]) {
+      allFighters.push({ cid, slot, fighter: makeFixedSlotFighter(cid, slot) });
+    }
+  }
+
+  for (const entry of allFighters) {
+    let sameWins = 0;
+    let sameGames = 0;
+    let totalWins = 0;
+    let totalGames = 0;
+
+    for (const opp of allFighters) {
+      if (opp.cid === entry.cid && opp.slot === entry.slot) continue;
+      // Play 2 games per pairing (swapping sides to eliminate side bias)
+      const seeds = opp.cid === entry.cid ? [11, 23, 37, 53] : [17, 41];
+      for (const seed of seeds) {
+        const w1 = runCpuMirror(entry.fighter, opp.fighter, seed + entry.slot * 7 + opp.slot * 13);
+        totalGames += 1;
+        if (w1 === 0) totalWins += 1;
+        else if (w1 === 'draw') totalWins += 0.5;
+        if (opp.cid === entry.cid) {
+          sameGames += 1;
+          if (w1 === 0) sameWins += 1;
+          else if (w1 === 'draw') sameWins += 0.5;
+        }
+      }
+    }
+
+    const ch = CHARACTERS[entry.cid];
+    const sp = getSpecial(entry.cid, entry.slot);
+    lines.push(
+      `| ${ch.code.padEnd(5)} | ${String(entry.slot).padStart(4)} | ${sp.name.padEnd(6)} | ${((sameWins / sameGames) * 100).toFixed(1).padStart(13)} | ${((totalWins / totalGames) * 100).toFixed(1).padStart(12)} |`,
+    );
+  }
+  return lines.join('\n');
+}
+
 function formatTable(title: string, rows: SkillBenchmarkRow[]): string {
   const header = [
     `=== ${title} ===`,
@@ -255,13 +339,15 @@ function main(): void {
 
   for (const bot of bots) {
     const rows: SkillBenchmarkRow[] = [];
-    for (let skill = 0; skill <= MAX_CPU_SKILL; skill += 1) {
+    for (let skill = 0; skill <= MAX_PLAYER_CPU_SKILL; skill += 1) {
       rows.push(benchmarkSkill(bot, skill, matchCount));
     }
-    console.log(formatTable(`${bot} (${matchCount} matches/level)`, rows));
+    console.log(formatTable(`${bot} (${matchCount} matches/level, singleSpecial)`, rows));
     console.log('');
   }
 
+  console.log(benchmarkSignatureBalance());
+  console.log('');
   console.log(`Elapsed: ${((Date.now() - t0) / 1000).toFixed(2)}s`);
 }
 

@@ -93,6 +93,7 @@ export class KeyboardInput {
     if (has('KeyJ')) bits |= INPUT_ATTACK;
     if (has('KeyK')) bits |= INPUT_JUMP;
     if (has('KeyL')) bits |= INPUT_DEFEND;
+    if (has('KeyU')) bits |= INPUT_DEFEND | INPUT_ATTACK;
     return bits;
   }
 
@@ -106,6 +107,7 @@ export class KeyboardInput {
     if (has('KeyF')) bits |= INPUT_ATTACK;
     if (has('KeyG')) bits |= INPUT_JUMP;
     if (has('KeyH')) bits |= INPUT_DEFEND;
+    if (has('KeyR')) bits |= INPUT_DEFEND | INPUT_ATTACK;
     return bits;
   }
 

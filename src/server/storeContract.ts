@@ -559,7 +559,7 @@ export function defineStoreContractTests(
       });
       expect(sUnranked.cpuSkill).toEqual({ old: 2, new: 2 });
 
-      // 5. Legacy match (useCpuSkill omitted) omits cpuSkill and does NOT alter player's skill
+      // 5. Legacy match (useCpuSkill omitted) omits cpuSkill and singleSpecial, and does NOT alter player's skill
       const mLegacy = await store.createMatchRecord({
         matchId: `m_sk_leg_${rand}`,
         playerId: pid,
@@ -570,6 +570,7 @@ export function defineStoreContractTests(
         nowMs: now + 1100,
       });
       expect(mLegacy.cpuSkill).toBeUndefined();
+      expect(mLegacy.singleSpecial).toBeUndefined();
       const sLegacy = await store.settleMatchRecord({
         playerId: pid,
         matchId: mLegacy.matchId,
@@ -577,6 +578,23 @@ export function defineStoreContractTests(
         nowMs: now + 1200,
       });
       expect(sLegacy.cpuSkill).toBeUndefined();
+
+      // 5b. singleSpecial: true persists on MatchRecord and can be read back
+      const mSingle = await store.createMatchRecord({
+        matchId: `m_sk_ss_${rand}`,
+        playerId: pid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 60,
+        cpuFighter: fighter,
+        useCpuSkill: true,
+        ranked: false,
+        singleSpecial: true,
+        nowMs: now + 1250,
+      });
+      expect(mSingle.singleSpecial).toBe(true);
+      const mSingleLoaded = await store.getMatchRecord(pid, mSingle.matchId);
+      expect(mSingleLoaded?.singleSpecial).toBe(true);
 
       // 6. Loss decrements 2 -> 1
       const mLoss1 = await store.createMatchRecord({

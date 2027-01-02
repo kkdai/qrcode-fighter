@@ -12,12 +12,22 @@ import type {
   CharacterId,
   Fighter,
   GrowthId,
+  MoveSlot,
   MoveTriple,
   PaletteId,
   Stats,
 } from './types.ts';
 
 export { applyXp, statsAtLevel, xpToNext, XP_DRAW, XP_LOSS, XP_WIN } from './growth.ts';
+
+/**
+ * Deterministically picks the fighter's single signature move slot from its 3-move triple
+ * using base stats: moves[(hp + atk + def) % 3].
+ */
+export function signatureSlot(fighter: Pick<Fighter, 'moves' | 'base'>): MoveSlot {
+  const idx = (fighter.base.hp + fighter.base.atk + fighter.base.def) % 3;
+  return fighter.moves[idx]!;
+}
 
 const QR_HASH_PATTERN = /^[0-9a-f]{64}$/;
 const BUDGET_MIN = 2850;

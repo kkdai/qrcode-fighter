@@ -1,5 +1,5 @@
 import { ACTIONS } from './actions.ts';
-import { getSpecial } from './specials.ts';
+import { getUsableSpecials } from './sim.ts';
 import {
   INPUT_ATTACK,
   INPUT_DEFEND,
@@ -258,7 +258,10 @@ function bucketRand(state: MatchState, side: Side, bucket: number, salt: number)
   );
 }
 
-function specialCommandInput(idx: 0 | 1 | 2, facing: 1 | -1): Input {
+function specialCommandInput(idx: 0 | 1 | 2, facing: 1 | -1, singleSpecial?: boolean): Input {
+  if (singleSpecial) {
+    return INPUT_DEFEND | INPUT_ATTACK;
+  }
   const dirBit =
     idx === 0 ? (facing === 1 ? INPUT_RIGHT : INPUT_LEFT) : idx === 1 ? INPUT_UP : INPUT_DOWN;
   return INPUT_DEFEND | dirBit | INPUT_ATTACK;
@@ -274,30 +277,32 @@ function pickUsableSpecial(
   allowStrongSpecials: boolean,
 ): Input {
   const me = state.fighters[side];
-  for (const idx of [0, 1, 2] as const) {
-    if (me.cooldowns[idx] > 0) continue;
-    const sp = getSpecial(me.characterId, me.moves[idx]);
+  const single = state.singleSpecial === true;
+  for (const item of getUsableSpecials(me, single)) {
+    if (item.cooldown > 0) continue;
+    const sp = item.spec;
+    const idx = item.equippedIdx;
     if (!allowStrongSpecials && (sp.kind === 'grab' || sp.kind === 'area')) {
       continue;
     }
     if (sp.kind === 'heal') {
-      if (me.hp * 100 < me.maxHp * 75 && me.healUses[idx] < (sp.uses ?? 2)) {
-        return specialCommandInput(idx, me.facing);
+      if (me.hp * 100 < me.maxHp * 75 && item.healUses < (sp.uses ?? 2)) {
+        return specialCommandInput(idx, me.facing, single);
       }
       continue;
     }
     if (sp.kind === 'shield') {
       if (me.shieldTicks === 0 && absDx < 20000) {
-        return specialCommandInput(idx, me.facing);
+        return specialCommandInput(idx, me.facing, single);
       }
       continue;
     }
     if (!facingOpponent || oppInvincible) continue;
     if (sp.kind === 'projectile' && absDx >= 8000 && absDx <= 35000 && absDz <= 2000) {
-      return specialCommandInput(idx, me.facing);
+      return specialCommandInput(idx, me.facing, single);
     }
     if (sp.kind === 'trap' && absDx >= 6000 && absDx <= 22000 && absDz <= 2000) {
-      return specialCommandInput(idx, me.facing);
+      return specialCommandInput(idx, me.facing, single);
     }
     if (
       (sp.kind === 'lunge' || sp.kind === 'teleport') &&
@@ -305,14 +310,14 @@ function pickUsableSpecial(
       absDx <= 24000 &&
       absDz <= 1600
     ) {
-      return specialCommandInput(idx, me.facing);
+      return specialCommandInput(idx, me.facing, single);
     }
     if (
       (sp.kind === 'melee' || sp.kind === 'area' || sp.kind === 'grab') &&
       absDx <= (sp.range ?? (sp.offset ?? 0) + (sp.rx ?? 6000)) &&
       absDz <= (sp.rz ?? 1500)
     ) {
-      return specialCommandInput(idx, me.facing);
+      return specialCommandInput(idx, me.facing, single);
     }
   }
   return 0;

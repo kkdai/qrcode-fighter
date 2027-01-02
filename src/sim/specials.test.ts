@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { signatureSlot } from '../gen/generate.ts';
 import type { CharacterId, Fighter, MoveSlot, MoveTriple } from '../gen/types.ts';
 import {
   INPUT_ATTACK,
@@ -14,6 +15,7 @@ import {
   cpuInput,
   createMatch,
   getSpecial,
+  getUsableSpecials,
   hashState,
   mirrorInput,
   step,
@@ -642,5 +644,55 @@ describe('M2 combat edge-case rules (from COMBAT.md)', () => {
       expect(state.fighters[0].x).toBeLessThanOrEqual(state.fighters[1].x - 3000);
     }
     expect(state.fighters[1].hp).toBe(1000 - 40 * 2);
+  });
+
+  it('enforces singleSpecial mode: defend+attack (with or without any direction) always fires signatureSlot only', () => {
+    // base { hp: 1000, atk: 100, def: 100 } -> sum 1200 % 3 === 0 -> moves[0]
+    // Change hp to 1001 -> sum 1201 % 3 === 1 -> moves[1] = slot 3
+    const fA: Fighter = {
+      ...makeFighter(0, [0, 3, 5]),
+      base: { hp: 1001, atk: 100, def: 100 },
+    };
+    expect(signatureSlot(fA)).toBe(3);
+
+    const base = createMatch({
+      fighters: [
+        { fighter: fA, level: 1 },
+        { fighter: makeFighter(1, [0, 1, 2]), level: 1 },
+      ],
+      seed: 42,
+      singleSpecial: true,
+    });
+    expect(base.singleSpecial).toBe(true);
+    expect(getUsableSpecials(base.fighters[0], true)).toHaveLength(1);
+    expect(getUsableSpecials(base.fighters[0], true)[0]!.slot).toBe(3);
+
+    // Trigger with defend+attack (no dir), defend+right+attack, defend+up+attack, defend+down+attack -> all fire slot 3!
+    const inputsToTest: Input[] = [
+      INPUT_DEFEND | INPUT_ATTACK,
+      INPUT_DEFEND | INPUT_RIGHT | INPUT_ATTACK,
+      INPUT_DEFEND | INPUT_UP | INPUT_ATTACK,
+      INPUT_DEFEND | INPUT_DOWN | INPUT_ATTACK,
+    ];
+    for (const cmd of inputsToTest) {
+      const next = step(base, [cmd, 0]);
+      expect(next.fighters[0].action).toBe('special');
+      expect(next.fighters[0].specialSlot).toBe(3);
+    }
+
+    // AI in singleSpecial mode only ever triggers signatureSlot
+    let aiState = base;
+    const seenSpecialSlots = new Set<number>();
+    for (let t = 0; t < 1800 && aiState.winner === null; t += 1) {
+      const inA = cpuInput(aiState, 0, 9);
+      const inB = cpuInput(aiState, 1, 9);
+      aiState = step(aiState, [inA, inB]);
+      if (aiState.fighters[0].action === 'special' && aiState.fighters[0].specialSlot !== null) {
+        seenSpecialSlots.add(aiState.fighters[0].specialSlot);
+      }
+    }
+    for (const slot of seenSpecialSlots) {
+      expect(slot).toBe(3);
+    }
   });
 });

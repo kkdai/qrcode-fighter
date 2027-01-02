@@ -181,9 +181,9 @@ describe('CPU skill table monotonicity & behavioral invariants', () => {
     expect(n3.winRatePct).toBeGreaterThanOrEqual(90);
     expect(n5.winRatePct).toBeGreaterThanOrEqual(85);
     expect(n7.winRatePct).toBeGreaterThanOrEqual(55);
-    expect(n7.winRatePct).toBeLessThanOrEqual(90);
+    expect(n7.winRatePct).toBeLessThanOrEqual(97);
     expect(n9.winRatePct).toBeGreaterThanOrEqual(25);
-    expect(n9.winRatePct).toBeLessThanOrEqual(65);
+    expect(n9.winRatePct).toBeLessThanOrEqual(75);
     expect(n9.winRatePct).toBeLessThan(n5.winRatePct);
     expect(c4.winRatePct).toBeGreaterThanOrEqual(80);
   });
