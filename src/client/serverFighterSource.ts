@@ -14,6 +14,7 @@ export type ServerMatchStart = {
   matchId: string;
   seed: number;
   fighters: [MatchFighterConfig, MatchFighterConfig];
+  cpuSkill?: number;
 };
 
 export type ServerScanResult = ScanResult & {
@@ -45,6 +46,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_qr_hash: 'QR 格式不正確，請重新掃描。',
   invalid_id: '角色或場次編號格式不正確。',
   invalid_mode: '對戰模式不正確。',
+  invalid_cpu_skill_flag: '對戰參數格式有誤，請重新整理後再試。',
   invalid_inputs: '對戰操作資料格式有誤。',
   invalid_json: '傳送的資料格式有誤。',
   payload_too_large: '傳送的資料過大。',
@@ -242,7 +244,7 @@ export class ServerFighterSource implements FighterSource {
     mode: 'free' | 'fair',
     challengeCard?: string,
   ): Promise<ServerMatchStart> {
-    const payload: Record<string, unknown> = { fighterId, mode };
+    const payload: Record<string, unknown> = { fighterId, mode, cpuSkillSupported: true };
     if (challengeCard !== undefined) {
       payload.challengeCard = challengeCard;
     }

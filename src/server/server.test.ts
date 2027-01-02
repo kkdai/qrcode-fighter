@@ -189,7 +189,7 @@ describe('M4 HTTP API & replay settlement', () => {
     const inputs: Input[] = [];
     while (state.winner === null && state.tick < MAX_TICKS) {
       const inA = cpuInput(state, 0);
-      const inB = cpuInput(state, 1);
+      const inB = cpuInput(state, 1, started.cpuSkill);
       inputs.push(inA);
       state = step(state, [inA, inB]);
     }
@@ -351,13 +351,14 @@ describe('M4 HTTP API & replay settlement', () => {
     while (simState.winner === null && inputs.length < MAX_TICKS) {
       const myIn = 0;
       inputs.push(myIn);
-      simState = step(simState, [myIn, cpuInput(simState, 1)]);
+      simState = step(simState, [myIn, cpuInput(simState, 1, started.cpuSkill)]);
     }
     expect(simState.winner).not.toBeNull();
     currentTime += Math.ceil((simState.tick / TICKS_PER_SECOND) * 1000) + 1000;
 
     const settled = await srcB.submitCpuMatchResult(started.matchId, inputs);
     expect(settled.gainedXp).toBeGreaterThan(0);
+    expect(settled.cpuSkill).toEqual({ old: 0, new: 0 });
 
     const bList = await srcB.list();
     expect(bList).toHaveLength(1); // A's fighter was NOT added to B's collection
@@ -703,5 +704,98 @@ describe('Real HTTP/TCP socket crash hardening', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('enforces server-decided cpuSkill on POST /api/matches, validates cpuSkillSupported flag, and keeps legacy clients at skill 10', async () => {
+    let clock = Date.UTC(2026, 8, 1, 4, 0, 0);
+    const store = new MemoryStore();
+    const handle = createRequestHandler({
+      store,
+      genSecret: 'cpu-skill-api-secret',
+      now: () => clock,
+      silentLog: true,
+    });
+
+    const pRes = await handle({
+      method: 'POST',
+      url: '/api/players',
+      headers: {},
+      rawBody: Buffer.alloc(0),
+    });
+    const { token } = JSON.parse(pRes.body.toString('utf8')) as { token: string };
+    const auth = { authorization: `Bearer ${token}` };
+
+    const sRes = await handle({
+      method: 'POST',
+      url: '/api/scans',
+      headers: auth,
+      rawBody: Buffer.from(JSON.stringify({ qrHash: SAMPLE_QR_HASH })),
+    });
+    const { fighter } = JSON.parse(sRes.body.toString('utf8')) as { fighter: { id: string } };
+
+    // 1. Non-boolean cpuSkillSupported -> 400 invalid_cpu_skill_flag
+    const badFlag = await handle({
+      method: 'POST',
+      url: '/api/matches',
+      headers: auth,
+      rawBody: Buffer.from(JSON.stringify({ fighterId: fighter.id, mode: 'free', cpuSkillSupported: 'yes' })),
+    });
+    expect(badFlag.status).toBe(400);
+    expect(JSON.parse(badFlag.body.toString('utf8'))).toEqual({ error: 'invalid_cpu_skill_flag' });
+
+    // 2. Legacy client (no cpuSkillSupported) -> omits cpuSkill in response
+    const legacyMatch = await handle({
+      method: 'POST',
+      url: '/api/matches',
+      headers: auth,
+      rawBody: Buffer.from(JSON.stringify({ fighterId: fighter.id, mode: 'free' })),
+    });
+    expect(legacyMatch.status).toBe(201);
+    const legacyBody = JSON.parse(legacyMatch.body.toString('utf8')) as Record<string, unknown>;
+    expect('cpuSkill' in legacyBody).toBe(false);
+
+    // 3. New client with cpuSkillSupported: true (and spoofed cpuSkill: 9 ignored!) -> returns server-decided cpuSkill: 0
+    const newMatch = await handle({
+      method: 'POST',
+      url: '/api/matches',
+      headers: auth,
+      rawBody: Buffer.from(
+        JSON.stringify({ fighterId: fighter.id, mode: 'free', cpuSkillSupported: true, cpuSkill: 9 }),
+      ),
+    });
+    expect(newMatch.status).toBe(201);
+    const newBody = JSON.parse(newMatch.body.toString('utf8')) as {
+      matchId: string;
+      seed: number;
+      fighters: [Parameters<typeof createMatch>[0]['fighters'][0], Parameters<typeof createMatch>[0]['fighters'][1]];
+      cpuSkill: number;
+    };
+    expect(newBody.cpuSkill).toBe(0);
+
+    // Replay with skill 0 so player wins, settle, and verify skill advances 0 -> 1
+    let st = createMatch({ fighters: newBody.fighters, seed: newBody.seed });
+    const inputs: Input[] = [];
+    while (st.winner === null && st.tick < MAX_TICKS) {
+      const inA = cpuInput(st, 0, 10); // strong P1 beats skill-0 CPU
+      const inB = cpuInput(st, 1, 0);
+      inputs.push(inA);
+      st = step(st, [inA, inB]);
+    }
+    expect(st.winner).toBe(0);
+    clock += Math.ceil((st.tick / TICKS_PER_SECOND) * 1000) + 1000;
+
+    const resSettle = await handle({
+      method: 'POST',
+      url: `/api/matches/${newBody.matchId}/result`,
+      headers: auth,
+      rawBody: Buffer.from(JSON.stringify({ inputs })),
+    });
+    expect(resSettle.status).toBe(200);
+    const settled = JSON.parse(resSettle.body.toString('utf8')) as {
+      outcome: string;
+      cpuSkill?: { old: number; new: number };
+    };
+    expect(settled.outcome).toBe('win');
+    expect(settled.cpuSkill).toEqual({ old: 0, new: 1 });
   });
 });

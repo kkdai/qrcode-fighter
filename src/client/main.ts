@@ -3,6 +3,9 @@ import { statsAtLevel, xpToNext } from '../gen/growth.ts';
 import { CHARACTERS, GROWTHS, MAX_LEVEL } from '../gen/registry.ts';
 import type { Fighter, OwnedFighter } from '../gen/types.ts';
 import {
+  MAX_CPU_SKILL,
+  MAX_PLAYER_CPU_SKILL,
+  clampPlayerCpuSkill,
   cpuInput,
   createMatch,
   getSpecial,
@@ -47,6 +50,21 @@ type ViewId = 'home' | 'scan' | 'battle';
 type LevelRule = 'free' | 'fair';
 
 const MAX_FRAME_DT_MS = 100;
+
+function formatSkillLabel(skill: number): string {
+  const display = clampPlayerCpuSkill(skill) + 1;
+  return display >= MAX_PLAYER_CPU_SKILL + 1 ? `${display}（最強）` : String(display);
+}
+
+function formatCpuSkillLine(change: { old: number; new: number }): string {
+  if (change.new > change.old) {
+    return `下一位對手會強一點（對手強度 ${formatSkillLabel(change.old)} → ${formatSkillLabel(change.new)}）`;
+  }
+  if (change.new < change.old) {
+    return `下一位對手會放水一點（對手強度 ${formatSkillLabel(change.old)} → ${formatSkillLabel(change.new)}）`;
+  }
+  return `對手強度 ${formatSkillLabel(change.new)}`;
+}
 
 function drawFighterThumb(canvas: HTMLCanvasElement, fighter: Fighter, cssW: number, cssH: number): void {
   const ctx = canvas.getContext('2d');
@@ -254,6 +272,8 @@ async function main(): Promise<void> {
   let activeP1Id: string | null = null;
   let activeServerMatchId: string | null = null;
   let activeChallengeCard: string | null = null;
+  let activeCpuSkill = MAX_CPU_SKILL;
+  let localCpuSkill = 0;
   let pendingChallengeCard: { raw: string; verified: VerifiedChallengeCard } | null = null;
   let qrExportFilename = 'qrcode-fighter.png';
   let recordedInputs: Input[] = [];
@@ -670,6 +690,7 @@ async function main(): Promise<void> {
     activeP1Id = p1.id;
     activeServerMatchId = null;
     activeChallengeCard = challengeCard;
+    activeCpuSkill = MAX_CPU_SKILL;
     matchGeneration += 1;
     const startGen = matchGeneration;
     // Clear previous match BEFORE any async await so the rAF loop cannot tick/KO the old match
@@ -696,6 +717,10 @@ async function main(): Promise<void> {
         if (startGen !== matchGeneration) return;
         clearNetworkError();
         activeServerMatchId = started.matchId;
+        activeCpuSkill =
+          typeof started.cpuSkill === 'number'
+            ? clampPlayerCpuSkill(started.cpuSkill)
+            : MAX_CPU_SKILL;
         seed = started.seed;
         p1Config = { fighter: started.fighters[0].fighter as OwnedFighter, level: started.fighters[0].level };
         p2Config = { fighter: started.fighters[1].fighter as OwnedFighter, level: started.fighters[1].level };
@@ -709,6 +734,7 @@ async function main(): Promise<void> {
     } else if (import.meta.env.DEV) {
       const { generateRandomCpuFighter } = await import('./fighterSource.ts');
       if (startGen !== matchGeneration) return;
+      activeCpuSkill = localCpuSkill;
       p2Config = {
         fighter: generateRandomCpuFighter(matchSeed * 997 + Date.now()) as OwnedFighter,
         level: p1Config.level,
@@ -797,7 +823,13 @@ async function main(): Promise<void> {
       {
         isCurrentMatch: (gen) => gen === matchGeneration,
         submitServer: (matchId, inputs) => serverSource!.submitCpuMatchResult(matchId, inputs),
-        submitLocal: (p1Id, out) => source.recordBattleResult(p1Id, out),
+        submitLocal: async (p1Id, out) => {
+          const res = await source.recordBattleResult(p1Id, out);
+          const oldSkill = localCpuSkill;
+          const delta = out === 'win' ? 1 : out === 'loss' ? -1 : 0;
+          localCpuSkill = clampPlayerCpuSkill(oldSkill + delta);
+          return { ...res, cpuSkill: { old: oldSkill, new: localCpuSkill } };
+        },
         refreshCollection,
         clearNetworkError,
         showNetworkError,
@@ -826,16 +858,27 @@ async function main(): Promise<void> {
             expSpan.textContent = `（${snap.outcomeLabel} +${res.gainedXp} EXP）`;
           }
           settlementTitle.append(expSpan);
+          let xpLine: string;
           if (res.newLevel > res.oldLevel) {
-            settlementDetail.textContent =
+            xpLine =
               `升級！Lv.${res.oldLevel} → Lv.${res.newLevel} ｜ ` +
               `HP ${res.oldStats.hp}→${res.newStats.hp}、` +
               `ATK ${res.oldStats.atk}→${res.newStats.atk}、` +
               `DEF ${res.oldStats.def}→${res.newStats.def}`;
           } else if (res.newLevel >= MAX_LEVEL) {
-            settlementDetail.textContent = `已達最高等級 Lv.${MAX_LEVEL}。`;
+            xpLine = `已達最高等級 Lv.${MAX_LEVEL}。`;
           } else {
-            settlementDetail.textContent = `目前 Lv.${res.newLevel}（EXP ${res.fighter.xp} / ${xpToNext(res.newLevel)}）`;
+            xpLine = `目前 Lv.${res.newLevel}（EXP ${res.fighter.xp} / ${xpToNext(res.newLevel)}）`;
+          }
+          settlementDetail.textContent = '';
+          const xpDiv = document.createElement('div');
+          xpDiv.textContent = xpLine;
+          settlementDetail.append(xpDiv);
+          if (res.cpuSkill) {
+            const skillDiv = document.createElement('div');
+            skillDiv.style.marginTop = '4px';
+            skillDiv.textContent = formatCpuSkillLine(res.cpuSkill);
+            settlementDetail.append(skillDiv);
           }
         },
       },
@@ -1125,7 +1168,7 @@ async function main(): Promise<void> {
           if (activeMode === 'cpu') {
             recordedInputs.push(inA);
           }
-          const inB = activeMode === 'cpu' ? cpuInput(matchState, 1) : kbB;
+          const inB = activeMode === 'cpu' ? cpuInput(matchState, 1, activeCpuSkill) : kbB;
           const prevState = matchState;
           matchState = step(matchState, [inA, inB]);
 

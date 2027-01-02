@@ -2,6 +2,7 @@ import { Firestore } from '@google-cloud/firestore';
 import { SAMPLE_QR_HASH } from '../gen/generate.ts';
 import { applyXp, statsAtLevel, XP_DRAW, XP_LOSS, XP_WIN } from '../gen/growth.ts';
 import type { Fighter, OwnedFighter } from '../gen/types.ts';
+import { clampPlayerCpuSkill } from '../sim/index.ts';
 import {
   DAILY_MIN_BALANCE,
   MATCH_TTL_MS,
@@ -82,6 +83,7 @@ export class FirestoreStore implements Store {
         balanceCache: SIGNUP_BONUS,
         fighterCount: 0,
         activeMatches: [],
+        cpuSkill: 0,
       };
       const entry: LedgerEntry = {
         id: signupKey,
@@ -326,6 +328,8 @@ export class FirestoreStore implements Store {
     seed: number;
     cpuFighter: Fighter;
     cpuLevel?: number;
+    useCpuSkill?: boolean;
+    ranked?: boolean;
     nowMs: number;
   }): Promise<MatchRecord> {
     const playerRef = this.playerRef(params.playerId);
@@ -390,6 +394,12 @@ export class FirestoreStore implements Store {
         createdAt: params.nowMs,
         expiresAt,
         settledResult: null,
+        ...(params.useCpuSkill
+          ? {
+              cpuSkill: clampPlayerCpuSkill(playerData.cpuSkill ?? 0),
+              ranked: params.ranked ?? true,
+            }
+          : {}),
       };
       activeMatches.push({ matchId: params.matchId, expiresAt });
       for (const evictedId of evictedIds) {
@@ -455,6 +465,25 @@ export class FirestoreStore implements Store {
       target.xp = updated.xp;
       const newStats = statsAtLevel(target, target.level);
 
+      const playerData = playerSnap.exists ? (playerSnap.data() as Partial<PlayerRecord>) : {};
+      const nextActive = (playerData.activeMatches ?? []).filter(
+        (m) => m.matchId !== params.matchId && m.expiresAt > params.nowMs,
+      );
+
+      const playerUpdate: Partial<PlayerRecord> = { activeMatches: nextActive };
+      let cpuSkillUpdate: { old: number; new: number } | undefined;
+      if (rec.cpuSkill !== undefined) {
+        const oldSkill = clampPlayerCpuSkill(playerData.cpuSkill ?? 0);
+        if (rec.ranked === true) {
+          const delta = params.outcome === 'win' ? 1 : params.outcome === 'loss' ? -1 : 0;
+          const newSkill = clampPlayerCpuSkill(oldSkill + delta);
+          playerUpdate.cpuSkill = newSkill;
+          cpuSkillUpdate = { old: oldSkill, new: newSkill };
+        } else {
+          cpuSkillUpdate = { old: oldSkill, new: oldSkill };
+        }
+      }
+
       const settled: MatchSettledResult = {
         outcome: params.outcome,
         gainedXp,
@@ -463,16 +492,12 @@ export class FirestoreStore implements Store {
         oldStats,
         newStats,
         fighter: target,
+        ...(cpuSkillUpdate !== undefined ? { cpuSkill: cpuSkillUpdate } : {}),
       };
-
-      const playerData = playerSnap.exists ? (playerSnap.data() as Partial<PlayerRecord>) : {};
-      const nextActive = (playerData.activeMatches ?? []).filter(
-        (m) => m.matchId !== params.matchId && m.expiresAt > params.nowMs,
-      );
 
       tx.set(fighterRef, { level: target.level, xp: target.xp }, { merge: true });
       tx.set(matchRef, { settledResult: settled }, { merge: true });
-      tx.set(playerRef, { activeMatches: nextActive }, { merge: true });
+      tx.set(playerRef, playerUpdate, { merge: true });
       return settled;
     });
   }

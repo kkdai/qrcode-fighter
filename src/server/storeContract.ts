@@ -424,5 +424,207 @@ export function defineStoreContractTests(
       expect(rxRescan.balance).toBe(4);
       expect(rxRescan.balance).toBe(await store.getLedgerSum(receiverId));
     }, 20000);
+
+    it('tracks cpuSkill (0..9) per player across wins, losses, draws, clamping, idempotency, overlapping matches, unranked and legacy matches', async () => {
+      const store = await createStore();
+      const now = Date.UTC(2026, 7, 1, 4, 0, 0);
+      const rand = Math.random().toString(16).slice(2, 10);
+      const pid = `p_skill_${rand}`;
+      await store.createPlayer({ playerId: pid, tokenHash: `th_${pid}`, nowMs: now });
+
+      const hash = qrHash(`skill-hero-${rand}`);
+      const fid = `f_${hash.slice(0, 16)}`;
+      const fighter = generateFighter(hash, TEST_SECRET);
+      await store.scanQr({
+        playerId: pid,
+        qrHash: hash,
+        fighterId: fid,
+        generatedFighter: fighter,
+        nowMs: now,
+      });
+
+      // 1. New player starts at cpuSkill 0; loss clamps at 0
+      const mLoss0 = await store.createMatchRecord({
+        matchId: `m_sk_l0_${rand}`,
+        playerId: pid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 1,
+        cpuFighter: fighter,
+        useCpuSkill: true,
+        ranked: true,
+        nowMs: now + 100,
+      });
+      expect(mLoss0.cpuSkill).toBe(0);
+      expect(mLoss0.ranked).toBe(true);
+      const sLoss0 = await store.settleMatchRecord({
+        playerId: pid,
+        matchId: mLoss0.matchId,
+        outcome: 'loss',
+        nowMs: now + 200,
+      });
+      expect(sLoss0.cpuSkill).toEqual({ old: 0, new: 0 });
+
+      // 2. Two overlapping ranked matches created at skill 0 -> settling both as win advances 0->1 then 1->2
+      const mA = await store.createMatchRecord({
+        matchId: `m_sk_a_${rand}`,
+        playerId: pid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 2,
+        cpuFighter: fighter,
+        useCpuSkill: true,
+        ranked: true,
+        nowMs: now + 300,
+      });
+      const mB = await store.createMatchRecord({
+        matchId: `m_sk_b_${rand}`,
+        playerId: pid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 3,
+        cpuFighter: fighter,
+        useCpuSkill: true,
+        ranked: true,
+        nowMs: now + 400,
+      });
+      expect(mA.cpuSkill).toBe(0);
+      expect(mB.cpuSkill).toBe(0);
+
+      const sA = await store.settleMatchRecord({
+        playerId: pid,
+        matchId: mA.matchId,
+        outcome: 'win',
+        nowMs: now + 500,
+      });
+      expect(sA.cpuSkill).toEqual({ old: 0, new: 1 });
+      // Idempotent re-settle must NOT increment again
+      const sARepeat = await store.settleMatchRecord({
+        playerId: pid,
+        matchId: mA.matchId,
+        outcome: 'win',
+        nowMs: now + 550,
+      });
+      expect(sARepeat.cpuSkill).toEqual({ old: 0, new: 1 });
+
+      // Second overlapping match uses player's CURRENT skill (1 -> 2), not rec.cpuSkill (0)
+      const sB = await store.settleMatchRecord({
+        playerId: pid,
+        matchId: mB.matchId,
+        outcome: 'win',
+        nowMs: now + 600,
+      });
+      expect(sB.cpuSkill).toEqual({ old: 1, new: 2 });
+
+      // 3. Draw leaves skill unchanged (2 -> 2)
+      const mDraw = await store.createMatchRecord({
+        matchId: `m_sk_d_${rand}`,
+        playerId: pid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 4,
+        cpuFighter: fighter,
+        useCpuSkill: true,
+        ranked: true,
+        nowMs: now + 700,
+      });
+      expect(mDraw.cpuSkill).toBe(2);
+      const sDraw = await store.settleMatchRecord({
+        playerId: pid,
+        matchId: mDraw.matchId,
+        outcome: 'draw',
+        nowMs: now + 800,
+      });
+      expect(sDraw.cpuSkill).toEqual({ old: 2, new: 2 });
+
+      // 4. Unranked (challenge card) match uses current skill (2) but does NOT change it on win
+      const mUnranked = await store.createMatchRecord({
+        matchId: `m_sk_u_${rand}`,
+        playerId: pid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 5,
+        cpuFighter: fighter,
+        useCpuSkill: true,
+        ranked: false,
+        nowMs: now + 900,
+      });
+      expect(mUnranked.cpuSkill).toBe(2);
+      expect(mUnranked.ranked).toBe(false);
+      const sUnranked = await store.settleMatchRecord({
+        playerId: pid,
+        matchId: mUnranked.matchId,
+        outcome: 'win',
+        nowMs: now + 1000,
+      });
+      expect(sUnranked.cpuSkill).toEqual({ old: 2, new: 2 });
+
+      // 5. Legacy match (useCpuSkill omitted) omits cpuSkill and does NOT alter player's skill
+      const mLegacy = await store.createMatchRecord({
+        matchId: `m_sk_leg_${rand}`,
+        playerId: pid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 6,
+        cpuFighter: fighter,
+        nowMs: now + 1100,
+      });
+      expect(mLegacy.cpuSkill).toBeUndefined();
+      const sLegacy = await store.settleMatchRecord({
+        playerId: pid,
+        matchId: mLegacy.matchId,
+        outcome: 'win',
+        nowMs: now + 1200,
+      });
+      expect(sLegacy.cpuSkill).toBeUndefined();
+
+      // 6. Loss decrements 2 -> 1
+      const mLoss1 = await store.createMatchRecord({
+        matchId: `m_sk_l1_${rand}`,
+        playerId: pid,
+        fighterId: fid,
+        mode: 'free',
+        seed: 7,
+        cpuFighter: fighter,
+        useCpuSkill: true,
+        ranked: true,
+        nowMs: now + 1300,
+      });
+      expect(mLoss1.cpuSkill).toBe(2);
+      const sLoss1 = await store.settleMatchRecord({
+        playerId: pid,
+        matchId: mLoss1.matchId,
+        outcome: 'loss',
+        nowMs: now + 1400,
+      });
+      expect(sLoss1.cpuSkill).toEqual({ old: 2, new: 1 });
+
+      // 7. Winning repeatedly caps player cpuSkill strictly at MAX_PLAYER_CPU_SKILL (9), never 10
+      let curExpected = 1;
+      for (let i = 0; i < 10; i += 1) {
+        const mWin = await store.createMatchRecord({
+          matchId: `m_sk_cap_${i}_${rand}`,
+          playerId: pid,
+          fighterId: fid,
+          mode: 'free',
+          seed: 100 + i,
+          cpuFighter: fighter,
+          useCpuSkill: true,
+          ranked: true,
+          nowMs: now + 2000 + i * 100,
+        });
+        expect(mWin.cpuSkill).toBe(curExpected);
+        const sWin = await store.settleMatchRecord({
+          playerId: pid,
+          matchId: mWin.matchId,
+          outcome: 'win',
+          nowMs: now + 2050 + i * 100,
+        });
+        const nextExpected = Math.min(9, curExpected + 1);
+        expect(sWin.cpuSkill).toEqual({ old: curExpected, new: nextExpected });
+        curExpected = nextExpected;
+      }
+      expect(curExpected).toBe(9);
+    }, 20000);
   });
 }

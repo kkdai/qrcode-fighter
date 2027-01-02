@@ -1,6 +1,7 @@
 import { SAMPLE_QR_HASH } from '../gen/generate.ts';
 import { applyXp, statsAtLevel, XP_DRAW, XP_LOSS, XP_WIN } from '../gen/growth.ts';
 import type { Fighter, OwnedFighter } from '../gen/types.ts';
+import { clampPlayerCpuSkill } from '../sim/index.ts';
 import {
   DAILY_MIN_BALANCE,
   MATCH_TTL_MS,
@@ -124,6 +125,7 @@ export class MemoryStore implements Store {
         balanceCache: 0,
         fighterCount: 0,
         activeMatches: [],
+        cpuSkill: 0,
       };
       this.players.set(params.playerId, player);
       this.tokenIndex.set(params.tokenHash, params.playerId);
@@ -275,6 +277,8 @@ export class MemoryStore implements Store {
     seed: number;
     cpuFighter: Fighter;
     cpuLevel?: number;
+    useCpuSkill?: boolean;
+    ranked?: boolean;
     nowMs: number;
   }): Promise<MatchRecord> {
     return this.withLock(`player:${params.playerId}`, () => {
@@ -335,6 +339,12 @@ export class MemoryStore implements Store {
         createdAt: params.nowMs,
         expiresAt,
         settledResult: null,
+        ...(params.useCpuSkill
+          ? {
+              cpuSkill: clampPlayerCpuSkill(player.cpuSkill ?? 0),
+              ranked: params.ranked ?? true,
+            }
+          : {}),
       };
       activeMatches.push({ matchId: params.matchId, expiresAt });
       player.activeMatches = activeMatches;
@@ -382,6 +392,20 @@ export class MemoryStore implements Store {
       target.xp = updated.xp;
       const newStats = statsAtLevel(target, target.level);
 
+      const player = this.players.get(params.playerId);
+      let cpuSkillUpdate: { old: number; new: number } | undefined;
+      if (rec.cpuSkill !== undefined && player) {
+        const oldSkill = clampPlayerCpuSkill(player.cpuSkill ?? 0);
+        if (rec.ranked === true) {
+          const delta = params.outcome === 'win' ? 1 : params.outcome === 'loss' ? -1 : 0;
+          const newSkill = clampPlayerCpuSkill(oldSkill + delta);
+          player.cpuSkill = newSkill;
+          cpuSkillUpdate = { old: oldSkill, new: newSkill };
+        } else {
+          cpuSkillUpdate = { old: oldSkill, new: oldSkill };
+        }
+      }
+
       const settled: MatchSettledResult = {
         outcome: params.outcome,
         gainedXp,
@@ -390,9 +414,9 @@ export class MemoryStore implements Store {
         oldStats,
         newStats,
         fighter: cloneFighter(target),
+        ...(cpuSkillUpdate !== undefined ? { cpuSkill: cpuSkillUpdate } : {}),
       };
       rec.settledResult = settled;
-      const player = this.players.get(params.playerId);
       if (player) {
         player.activeMatches = player.activeMatches.filter(
           (m) => m.matchId !== params.matchId && m.expiresAt > params.nowMs,

@@ -24,6 +24,7 @@ export type PlayerRecord = {
   balanceCache: number;
   fighterCount: number;
   activeMatches: ActiveMatchRef[];
+  cpuSkill?: number;
 };
 
 export type MatchMode = 'free' | 'fair';
@@ -36,6 +37,7 @@ export type MatchSettledResult = {
   oldStats: Stats;
   newStats: Stats;
   fighter: OwnedFighter;
+  cpuSkill?: { old: number; new: number };
 };
 
 export type MatchRecord = {
@@ -48,6 +50,8 @@ export type MatchRecord = {
   createdAt: number;
   expiresAt: number;
   settledResult: MatchSettledResult | null;
+  cpuSkill?: number;
+  ranked?: boolean;
 };
 
 export type StoreErrorCode =
@@ -140,6 +144,8 @@ export interface Store {
     seed: number;
     cpuFighter: Fighter;
     cpuLevel?: number;
+    useCpuSkill?: boolean;
+    ranked?: boolean;
     nowMs: number;
   }): Promise<MatchRecord>;
 

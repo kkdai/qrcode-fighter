@@ -25,6 +25,7 @@ export type BattleXpResult = {
   newLevel: number;
   oldStats: Stats;
   newStats: Stats;
+  cpuSkill?: { old: number; new: number };
 };
 
 export interface FighterSource {

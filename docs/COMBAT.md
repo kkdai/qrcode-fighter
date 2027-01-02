@@ -38,7 +38,10 @@
 - 特技（M2）之後以同一張動作表擴充，`defend+方向+attack` 的輸入序列解析先留介面。
 
 ## CPU
-`src/sim/ai.ts`：`cpuInput(state, side) -> Input`，只讀 state 與 state 內的 PRNG，結果可重現。要會接近、對齊縱深、攻擊、偶爾防禦；不需要很強。
+`src/sim/ai.ts`：`cpuInput(state, side, skill = MAX_CPU_SKILL) -> Input`（玩家對戰進度上限 `MAX_PLAYER_CPU_SKILL = 9`，畫面顯示為強度 1–10（最強）；`MAX_CPU_SKILL = 10` 僅保留給舊場次與舊分頁重播），只讀 state，結果可重現。
+- 強度 0..9 由資料表（`CPU_SKILL_TABLE`）控制：開場不攻擊緩衝（graceTicks）、出手間隔與機率、連段上限（0–2 級只出 jab1、3–5 級到 jab2、6 級以上三段）、特技與跳攻解鎖、防禦機率與低血／起身讓步；不攻擊時會在攻擊距離外緣徘徊觀察。
+- 強度 10 與舊版行為逐 tick 完全一致，僅供缺 `cpuSkill` 的舊場次與舊分頁重播相容，不出現在新前端介面。
+- 可用 `npm run balance:cpu`（`tools/cpu-balance.ts`）以 novice／casual／idle 三種模擬玩家量測各級勝率與出手頻率。
 
 ## 客戶端（色塊版）
 - Vite + Canvas。`npm run dev`、`npm run build`。

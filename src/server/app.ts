@@ -4,7 +4,14 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server } from 'node:http';
 import { extname, normalize, resolve } from 'node:path';
 import { generateFighter, qrHash } from '../gen/generate.ts';
-import { cpuInput, createMatch, MAX_TICKS, step, TICKS_PER_SECOND } from '../sim/index.ts';
+import {
+  MAX_CPU_SKILL,
+  MAX_TICKS,
+  TICKS_PER_SECOND,
+  cpuInput,
+  createMatch,
+  step,
+} from '../sim/index.ts';
 import type { Input } from '../sim/index.ts';
 import {
   createChallengeCard,
@@ -303,13 +310,19 @@ export function createRequestHandler(
         if (mode !== 'free' && mode !== 'fair') {
           throw new HttpError(400, 'invalid_mode');
         }
+        const rawCpuSkillSupported = body?.cpuSkillSupported;
+        if (rawCpuSkillSupported !== undefined && typeof rawCpuSkillSupported !== 'boolean') {
+          throw new HttpError(400, 'invalid_cpu_skill_flag');
+        }
+        const useCpuSkill = rawCpuSkillSupported === true;
 
         const matchId = `m_${randomBytes(12).toString('hex')}`;
         const seed = (randomBytes(4).readUInt32BE(0) >>> 0) || 1;
 
         let cpuFighter;
         let cpuLevel: number | undefined;
-        if (body?.challengeCard !== undefined) {
+        const isChallenge = body?.challengeCard !== undefined;
+        if (isChallenge) {
           const snapshot = verifyChallengeCard(body.challengeCard, genSecret);
           if (!snapshot) {
             throw new HttpError(400, 'invalid_challenge_card');
@@ -329,6 +342,8 @@ export function createRequestHandler(
           seed,
           cpuFighter,
           cpuLevel,
+          useCpuSkill,
+          ranked: useCpuSkill && !isChallenge,
           nowMs: now(),
         });
 
@@ -336,6 +351,7 @@ export function createRequestHandler(
           matchId: rec.matchId,
           seed: rec.seed,
           fighters: rec.fighters,
+          ...(rec.cpuSkill !== undefined ? { cpuSkill: rec.cpuSkill } : {}),
         });
       }
 
@@ -370,10 +386,11 @@ export function createRequestHandler(
           throw new HttpError(410, 'match_expired');
         }
 
-        // Authoritative server replay using identical sim + CPU AI
+        // Authoritative server replay using identical sim + CPU AI (legacy records default to MAX_CPU_SKILL=10)
+        const matchCpuSkill = rec.cpuSkill ?? MAX_CPU_SKILL;
         let state = createMatch({ fighters: rec.fighters, seed: rec.seed });
         for (let i = 0; i < inputs.length && state.winner === null; i += 1) {
-          const inB = cpuInput(state, 1);
+          const inB = cpuInput(state, 1, matchCpuSkill);
           state = step(state, [inputs[i]!, inB]);
         }
 

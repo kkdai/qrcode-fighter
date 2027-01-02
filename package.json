@@ -15,7 +15,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "gen": "node src/gen/cli.ts",
-    "check:sprites": "node tools/charforge/check.ts"
+    "check:sprites": "node tools/charforge/check.ts",
+    "balance:cpu": "node tools/cpu-balance.ts"
   },
   "dependencies": {
     "@google-cloud/firestore": "^7.11.0",

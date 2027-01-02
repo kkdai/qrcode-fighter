@@ -1,5 +1,13 @@
 export { ACTIONS } from './actions.ts';
-export { cpuInput } from './ai.ts';
+export {
+  CPU_SKILL_TABLE,
+  MAX_CPU_SKILL,
+  MAX_PLAYER_CPU_SKILL,
+  clampCpuSkill,
+  clampPlayerCpuSkill,
+  cpuInput,
+} from './ai.ts';
+export type { CpuSkillProfile } from './ai.ts';
 export {
   calcBlockedDamage,
   calcDamage,
